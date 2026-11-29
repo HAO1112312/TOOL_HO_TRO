@@ -40,7 +40,8 @@ def get_current_version_info():
             return value
     except (OSError, ValueError):
         pass
-    return {"version": "3.2.18", "version_code": 338, "update_url": "", "download_url": ""}
+    return {"version": "3.2.19", "version_code": 339, "min_odx_version": "0.5.1",
+            "update_url": "", "download_url": ""}
 
 
 def get_update_url():

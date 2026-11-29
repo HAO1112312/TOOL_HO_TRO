@@ -1,9 +1,17 @@
 ========================================================================
-     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.18)
+     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.19)
              GIAO DIỆN HIỆN ĐẠI (STUDIO UX/UI) & BACKEND ĐỒNG BỘ
 ========================================================================
 
 ⭐ BƯỚC 1: CÀI ĐẶT
+- Cần bộ Odx từ 0.5.1, GUI/CLI cùng phiên bản. Giải nén nguyên bộ do admin cấp
+  cạnh các file odx_*.py trên Host và từng Player/VM. Online chỉ cập nhật tool.
+- Odx 0.5.1 chuyển video vào videos/pov.mp4 và dữ liệu cũ vào raw/. Tool đọc
+  đúng cấu trúc mới/cũ, chờ episode.json, frames.parquet, sensors.json cùng
+  manifest hoàn tất và ổn định; ALL OK chưa đồng nghĩa đã ghi xong mọi file.
+- Nếu bật chế độ OBS của Odx, tắt tùy chọn OBS trong Odx để dùng luồng quét
+  nguồn/âm thanh trực tiếp của tool; cấu hình OBS không bị tool tự ý ghi đè.
+- Các thư mục Odx cũ được giữ nguyên; tool vẫn quét tên task đã có trong đó.
 - Quét phím ngoài key binding: so phím trong dữ liệu thô và frames.csv với
   key_bindings.json đúng tên/hoa thường của native. Báo file, dòng và phím lỗi;
   không sửa dữ liệu hoặc tự bổ sung binding để tạo PASS.
@@ -11,7 +19,7 @@
   Thiếu bằng chứng thời gian cho phím lạ thì chưa PASS, chờ hoặc kiểm định lại.
 - Host cần PASS cục bộ + Odx ALL OK + PASS kiểm định của mọi Player trước khi
   ghi hoàn tất/tăng task. Player gửi kết quả về Host trước khi tự Ready.
-  Cập nhật cùng v3.2.18 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
+  Cập nhật cùng v3.2.19 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
 - Chưa thêm tiêu chí cho nhãn Input data validity của bên duyệt; tạm để lại
   theo yêu cầu. Các kiểm định sẵn có vẫn hoạt động.
 
@@ -30,8 +38,8 @@
   tiếp tục chờ tối đa 120 giây sau kiểm định; hết hạn có thể KIỂM ĐỊNH LẠI.
   Lỗi từng thành viên hiện tên, task và lý do trong trạng thái/log/HUD của tool.
   Round lỗi giữ nguyên kết quả; Host chọn mã mới/-fix chưa tồn tại để quay lại.
-- Hỗ trợ nhận diện Odx 0.3.8 khi ZIP giải nén thành hai thư mục cùng tên,
-  ví dụ odx-capture-0.3.8-win-x64/odx-capture-0.3.8-win-x64/bin/odx.exe.
+- Hỗ trợ nhận diện Odx 0.5.1 khi ZIP giải nén thành hai thư mục cùng tên,
+  ví dụ odx-capture-0.5.1-win-x64/odx-capture-0.5.1-win-x64/bin/odx.exe.
   Tool chọn đúng thư mục trong cùng, ưu tiên bản hợp lệ mới nhất trong bộ tool.
 - F10 gửi yêu cầu dừng ngay khi nhấn xuống, không đợi nhả phím hoặc hàng đợi
   giao diện. Giữ phím không lặp lệnh; nhả phím không bật quay lại.
@@ -42,13 +50,13 @@
 - F10 dùng nhận diện native đã chuẩn bị, xác minh lại trực tiếp cửa sổ và
   nút Kết thúc đúng Host/room/task trước khi gọi. Không chờ API trên đường
   phát lệnh; xác nhận kết thúc/lưu/kiểm định vẫn theo Odx và server.
-- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.18. Thay file trên
+- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.19. Thay file trên
   đĩa không thay phiên Python đang chạy; bản đang mở vẫn dùng mã lúc khởi động.
 - HUD và đồng hồ Host/Player dùng chung cách hiển thị phần mười giây.
   Player dùng cùng mẫu thời gian cho HUD và giao diện, kể cả khi VM cập nhật chậm.
   Khi kiểm định xong, đồng hồ/log ghi thời lượng thực từ session.json của Odx.
   Thời lượng đặt là mục tiêu; độ trễ Windows/mạng vẫn có thể gây lệch vài frame.
-- Sau khi dừng, Host và Player chờ Odx báo lưu xong đúng task, đủ 8 file
+- Sau khi dừng, Host và Player chờ Odx báo lưu xong đúng task, đủ bộ file theo cấu trúc capture
   không rỗng và ổn định tối thiểu 1 giây trước khi kiểm định chỉ đọc.
   Tool theo đúng thư mục Odx báo lưu; chờ/thử lại trong 90 giây nếu VM còn
   ghi file hoặc file đang bị khóa. Ready cần PASS cục bộ và Odx ALL OK đúng round.
@@ -75,7 +83,7 @@
   https://www.python.org/downloads/windows/ ; bật Tcl/Tk và Add Python to PATH.
   Python đã cài nhưng Tkinter lỗi: dùng Modify/Repair để bổ sung Tcl/Tk,
   không dùng pip install tkinter.
-- Giữ nguyên toàn bộ gói Odx do admin cấp, hiện tại là odx-capture-0.3.8-win-x64.
+- Giữ nguyên toàn bộ gói Odx do admin cấp, hiện tại là odx-capture-0.5.1-win-x64.
   Tool tự tìm Odx trong thư mục hiện tại, thư mục con hoặc thư mục cha;
   hỗ trợ thêm một lớp thư mục bọc của ZIP, không quét sâu vào dữ liệu/backup.
   Cập nhật Online của tool không tải hoặc thay thế bộ Odx/native hay capture.
@@ -138,7 +146,7 @@
      Tool chờ xác nhận dừng tối đa 30 giây, sau đó chờ kết quả Odx trước khi cho chọn FIX.
      Nếu chưa rõ trạng thái, tool giữ task và không gửi lại F10 để tránh bật quay lại.
    - F8/F9: Kết thúc bằng F10 và chờ Odx xử lý xong trước khi về mã task gốc.
-5. Khi kết thúc tự động đủ thời lượng: Tool kiểm tra 8 file, key binding và dữ liệu chuột theo chế độ CHỈ ĐỌC.
+5. Khi kết thúc tự động đủ thời lượng: Tool kiểm tra bộ capture, key binding và dữ liệu chuột theo chế độ CHỈ ĐỌC.
    Chỉ tăng task khi kiểm định Host và mọi Player đạt, đồng thời Odx báo ALL OK.
    Nếu thiếu xác nhận hoặc kiểm định lỗi, tool giữ task hiện tại để xử lý.
    Kiểm định không tự sửa CSV hoặc tạo dữ liệu camera thay thế.
@@ -149,7 +157,7 @@
 ------------------------------------------------------------------------
 ⭐ ĐỒNG BỘ CẤU HÌNH HOST–PLAYER
 ------------------------------------------------------------------------
-- Cập nhật cùng bản 3.2.18 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
+- Cập nhật cùng bản 3.2.19 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
 - Host là nguồn chung cho mã task, thời lượng đã random, quy tắc random, số máy,
   thời gian nghỉ, tiến trình round, game, ghi âm và các lựa chọn hiển thị HUD.
   Mốc nhắc đổi hành động được chọn một lần cho mỗi yêu cầu bắt đầu, không random

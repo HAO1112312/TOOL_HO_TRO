@@ -14,8 +14,8 @@ import sys
 import threading
 
 
-def get_odx_file_version(exe_path):
-    """Read the Windows file version, falling back to a versioned folder name."""
+def get_odx_file_version(exe_path, allow_path_fallback=True):
+    """Read Windows version metadata, optionally using the folder as a hint."""
     try:
         from ctypes import wintypes
         version = ctypes.WinDLL("version", use_last_error=True)
@@ -37,10 +37,37 @@ def get_odx_file_version(exe_path):
                         return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
     except (AttributeError, OSError, ValueError):
         pass
+    if not allow_path_fallback:
+        return (0, 0, 0, 0)
     matches = re.findall(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", str(exe_path))
     if matches:
         return tuple(int(part or 0) for part in matches[-1])
     return (0, 0, 0, 0)
+
+
+def odx_compatibility_error(root, minimum_version):
+    """Check real executable versions without starting or stopping Native."""
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", str(minimum_version))
+    if not match:
+        return "Không đọc được phiên bản Odx tối thiểu trong version.json."
+    minimum = tuple(int(part or 0) for part in match.groups())
+    versions = []
+    for relative in ("bin/odx-app.exe", "bin/odx.exe"):
+        executable = Path(root) / relative
+        if not executable.is_file():
+            return f"Thiếu {relative} trong bộ Odx: {root}"
+        version = get_odx_file_version(executable, allow_path_fallback=False)
+        if not any(version):
+            return f"Không xác minh được phiên bản thật của {relative}: {root}"
+        if version < minimum:
+            actual = '.'.join(map(str, version[:3]))
+            return (f"Tool cần Odx {minimum_version} trở lên; {relative} đang là {actual}. "
+                    "Giải nén đầy đủ bộ Odx mới vào thư mục tool rồi mở lại tool. "
+                    f"Nếu đã đặt odx_root/ODX_ROOT, đổi sang đường dẫn bộ mới. Đang dùng: {root}")
+        versions.append(version)
+    if versions[0] != versions[1]:
+        return f"Bộ Odx có GUI và CLI khác phiên bản; cần giải nén lại nguyên bộ: {root}"
+    return ""
 
 
 def _normalise_root(value, tool_dir):

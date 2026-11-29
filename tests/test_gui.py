@@ -1989,6 +1989,16 @@ class GuiTests(unittest.TestCase):
         native.write_bytes(b"native gui fixture")
         self.assertEqual(self.gui.odx_gui_executable(), str(native))
 
+    def test_old_native_is_reported_before_host_launch_without_closing_it(self):
+        self.ns['get_current_version_info'] = lambda: {'version': '3.2.19', 'min_odx_version': '0.5.1'}
+        self.backend.find_odx_window.return_value = None
+        with patch('odx_runtime.odx_compatibility_error', return_value='Tool cần Odx 0.5.1') as verify:
+            self.gui.host_open_odx()
+        verify.assert_called_once_with(self.temp.name, '0.5.1')
+        self.messages.showerror.assert_called_once_with('Lỗi', 'Tool cần Odx 0.5.1')
+        self.ns['subprocess'].Popen.assert_not_called()
+        self.backend.cleanup_all_odx.assert_not_called()
+
     def test_host_launches_actual_gui_process_before_registering_ownership(self):
         root = Path(self.temp.name)
         (root / "bin").mkdir()

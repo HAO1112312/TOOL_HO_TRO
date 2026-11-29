@@ -4,6 +4,7 @@ Only temporary files and a deterministic clock are used. Native processes,
 recorders, keyboard hooks, room requests and the real capture tree are untouched.
 """
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -68,6 +69,26 @@ class CaptureFinalizationTests(unittest.TestCase):
             (target / name).write_bytes(b"complete fixture\n")
         return target
 
+    def populate_native051(self):
+        self.populate()
+        for name in validation.REQUIRED_FILES + ("events.jsonl",):
+            if name == "video.mp4":
+                destination = self.target / "videos" / "pov.mp4"
+                destination.parent.mkdir()
+                (self.target / name).rename(destination)
+            elif not name.startswith("raw/"):
+                (self.target / name).rename(self.target / "raw" / name)
+        for name in validation.DELIVERED_FILES:
+            (self.target / name).write_bytes(b"{}" if name.endswith(".json") else b"PAR1fixturePAR1")
+        self.write_native_manifest()
+
+    def write_native_manifest(self):
+        manifest = self.target / "raw" / "manifest.json"
+        entries = [{"path": path.relative_to(self.target).as_posix(), "bytes": path.stat().st_size,
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                   for path in self.target.rglob("*") if path.is_file() and path != manifest]
+        manifest.write_text(json.dumps({"files": entries}), encoding="utf-8")
+
     def wait(self, *, timeout=30, can_continue=lambda: True):
         with mock.patch.object(validation, "time", self.clock):
             with mock.patch.object(validation, "validate_and_inspect_capture", self.validator):
@@ -84,6 +105,93 @@ class CaptureFinalizationTests(unittest.TestCase):
         self.validator.assert_called_once()
         self.assertGreaterEqual(self.audit_times[0], 1.0)
         self.assertEqual(Path(result.target), self.target)
+
+    def test_native051_all_ok_waits_for_late_final_manifest(self):
+        self.populate_native051()
+        manifest = self.target / "raw" / "manifest.json"
+        manifest.unlink()
+        self.clock.later(20, self.write_native_manifest)
+        result = self.wait(timeout=30)
+        self.assertTrue(result.passed)
+        self.assertGreaterEqual(self.audit_times[0], 21)
+        self.validator.assert_called_once()
+
+    def test_native051_partial_json_after_all_ok_waits_until_complete(self):
+        self.populate_native051()
+        episode = self.target / "episode.json"
+        episode.write_bytes(b'{"unfinished":')
+        self.write_native_manifest()
+        def finish_sealing():
+            episode.write_bytes(b'{"sealed":true}')
+            self.write_native_manifest()
+        self.clock.later(20, finish_sealing)
+        self.assertTrue(self.wait(timeout=30).passed)
+        self.assertGreaterEqual(self.audit_times[0], 21)
+        self.validator.assert_called_once()
+
+    def test_native051_late_parquet_and_sealing_must_settle(self):
+        self.populate_native051()
+        parquet = self.target / "frames.parquet"
+        parquet.write_bytes(b"")
+        (self.target / "raw" / "manifest.json").unlink()
+        self.clock.later(8, lambda: parquet.write_bytes(b"finished parquet"))
+        def seal_episode():
+            (self.target / "episode.json").write_bytes(b'{"sealed":true}')
+            self.write_native_manifest()
+        self.clock.later(8.4, seal_episode)
+        result = self.wait()
+        self.assertTrue(result.passed)
+        self.assertGreaterEqual(self.audit_times[0], 9.4)
+
+    def test_native051_delivered_file_mutation_during_audit_discards_pass(self):
+        self.populate_native051()
+        def changing_first_audit(*args, **kwargs):
+            if self.validator.call_count == 1:
+                (self.target / "sensors.json").write_bytes(b'{"sealed":true}')
+                self.write_native_manifest()
+            return True
+        self.audit_effect = changing_first_audit
+        self.assertTrue(self.wait().passed)
+        self.assertEqual(self.validator.call_count, 2)
+        self.assertGreaterEqual(self.audit_times[1] - self.audit_times[0], 1)
+
+    def test_native051_snapshot_tracks_relocated_metadata_and_saved_duration(self):
+        self.populate_native051()
+        (self.target / "raw" / "session.json").write_text('{"duration_seconds":239.7}', encoding="utf-8")
+        self.write_native_manifest()
+        result = self.wait()
+        self.assertTrue(result.passed)
+        self.assertEqual(result.duration_seconds, 239.7)
+        snapshot, problems = validation._capture_snapshot(self.target)
+        self.assertFalse(problems)
+        watched = {Path(item[0]) for item in snapshot}
+        self.assertTrue({self.target / name for name in validation.DELIVERED_FILES}.issubset(watched))
+        self.assertIn(self.target / "raw" / "manifest.json", watched)
+        self.assertIn(self.target / "raw" / "frames_bin.bin", watched)
+
+    def test_native051_native_inventory_tracks_optional_files_and_allows_empty_ones(self):
+        self.populate_native051()
+        extra = self.target / "raw" / "optional-empty.log"
+        extra.write_bytes(b"")
+        self.write_native_manifest()
+        snapshot, problems = validation._capture_snapshot(self.target)
+        self.assertFalse(problems)
+        self.assertIn(extra, {Path(item[0]) for item in snapshot})
+        self.assertTrue(self.wait().passed)
+
+    def test_native051_late_unlisted_optional_file_discards_pass_until_final_inventory(self):
+        self.populate_native051()
+        optional = self.target / "raw" / "capture_report.json"
+        def optional_arrives_during_first_audit(*args, **kwargs):
+            if self.validator.call_count == 1:
+                optional.write_bytes(b'{"writing":true}')
+                self.clock.later(3, lambda: optional.write_bytes(b'{"writing":false,"finished":true}'))
+                self.clock.later(5, self.write_native_manifest)
+            return True
+        self.audit_effect = optional_arrives_during_first_audit
+        self.assertTrue(self.wait().passed)
+        self.assertEqual(self.validator.call_count, 2)
+        self.assertGreaterEqual(self.audit_times[1], 6)
 
     def test_success_exposes_saved_duration_for_host_and_player_final_clocks(self):
         self.populate()

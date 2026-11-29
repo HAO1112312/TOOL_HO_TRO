@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -29,16 +30,147 @@ class ValidationTests(unittest.TestCase):
             "t_qpc_ms,kind,value,dx,dy\n0,key_down,W,0,0\n1,button_down,Left,0,0\n", encoding="utf-8")
         (self.capture / "frames.csv").write_text("frame_id,input_mouse_buttons\n0,Left\n", encoding="utf-8")
 
-    def audit(self, issues=None, returncode=0, stdout=None, stderr="", on_message=None):
+    def audit(self, issues=None, returncode=0, stdout=None, stderr="", on_message=None, is_room_mode=True):
         result = subprocess.CompletedProcess(
             [], returncode, stdout if stdout is not None else json.dumps({str(self.capture): issues or []}), stderr)
         output = io.StringIO()
         with mock.patch.object(validation.subprocess, "run", return_value=result) as run:
             with contextlib.redirect_stdout(output):
                 passed = validation.validate_and_inspect_capture(
-                    self.capture, odx_root=self.root, on_message=on_message)
+                    self.capture, odx_root=self.root, on_message=on_message, is_room_mode=is_room_mode)
         self.assertIn("--json", run.call_args.args[0])
         return passed, output.getvalue()
+
+    def native051_layout(self):
+        for name in validation.REQUIRED_FILES + ("events.jsonl",):
+            if name == "video.mp4":
+                destination = self.capture / "videos" / "pov.mp4"
+                destination.parent.mkdir()
+                (self.capture / name).rename(destination)
+            elif not name.startswith("raw/"):
+                (self.capture / name).rename(self.capture / "raw" / name)
+        for name in validation.DELIVERED_FILES:
+            (self.capture / name).write_text("{}" if name.endswith(".json") else "PAR1fixturePAR1", encoding="utf-8")
+        self.write_native_manifest()
+
+    def write_native_manifest(self):
+        manifest = self.capture / "raw" / "manifest.json"
+        entries = [{"path": path.relative_to(self.capture).as_posix(), "bytes": path.stat().st_size,
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                   for path in self.capture.rglob("*") if path.is_file() and path != manifest]
+        manifest.write_text(json.dumps({"files": entries}), encoding="utf-8")
+
+    def test_native051_layout_audits_without_moving_or_rewriting_files(self):
+        (self.capture / "session.json").write_text('{"duration_seconds":239.7}', encoding="utf-8")
+        self.native051_layout()
+        original = {str(path.relative_to(self.capture)): path.read_bytes()
+                    for path in self.capture.rglob("*") if path.is_file()}
+        self.assertTrue(self.audit()[0])
+        self.assertEqual(validation.capture_duration_seconds(self.capture), 239.7)
+        self.assertEqual(original, {str(path.relative_to(self.capture)): path.read_bytes()
+                                    for path in self.capture.rglob("*") if path.is_file()})
+
+    def test_native051_missing_deliverable_or_final_manifest_cannot_pass(self):
+        self.native051_layout()
+        for name in validation.DELIVERED_FILES + ("raw/manifest.json",):
+            with self.subTest(name=name):
+                path = self.capture / name
+                original = path.read_bytes()
+                path.unlink()
+                passed, output = self.audit()
+                self.assertFalse(passed)
+                self.assertIn(Path(name).name, output)
+                path.write_bytes(original)
+                path.write_bytes(b"")
+                self.assertFalse(self.audit()[0])
+                path.write_bytes(original)
+
+    def test_native051_standalone_capture_does_not_need_room_manifest_or_events(self):
+        self.native051_layout()
+        (self.capture / "raw" / "manifest.json").unlink()
+        (self.capture / "raw" / "events.jsonl").unlink()
+        self.assertTrue(self.audit(is_room_mode=False)[0])
+        self.assertFalse(self.audit(is_room_mode=True)[0])
+        (self.capture / "episode.json").write_bytes(b'{"unfinished":')
+        self.assertFalse(self.audit(is_room_mode=False)[0])
+
+    def test_native051_raw_metadata_and_video_preferences_match_native_validator(self):
+        self.native051_layout()
+        self.assertEqual(validation.capture_file(self.capture, "session.json"), self.capture / "raw" / "session.json")
+        root_session = self.capture / "session.json"
+        root_session.write_text('{"duration_seconds":1.5}', encoding="utf-8")
+        self.assertEqual(validation.capture_file(self.capture, "session.json"), root_session)
+        self.assertEqual(validation.capture_duration_seconds(self.capture), 1.5)
+        (self.capture / "video.mp4").write_bytes(b"old video")
+        self.assertEqual(validation.capture_file(self.capture, "video.mp4"), self.capture / "videos" / "pov.mp4")
+        (self.capture / "videos" / "pov.mp4").write_bytes(b"")
+        self.assertFalse(self.audit()[0], "An empty preferred native video cannot fall back to an older video")
+
+    def test_native051_layout_still_rejects_unbound_delivered_keys(self):
+        self.native051_layout()
+        (self.capture / "raw" / "frames.csv").write_text(
+            "frame_id,input_keys,input_mouse_buttons\n0,Undeclared,null\n", encoding="utf-8")
+        self.write_native_manifest()
+        passed, output = self.audit()
+        self.assertFalse(passed)
+        self.assertIn("Undeclared", output)
+
+    def test_native051_json_must_be_complete_even_when_native_reports_success(self):
+        self.native051_layout()
+        for name in ("episode.json", "sensors.json", "raw/manifest.json"):
+            for value in (b'{"partially_written":', b'[]'):
+                with self.subTest(name=name, value=value):
+                    path = self.capture / name
+                    original = path.read_bytes()
+                    path.write_bytes(value)
+                    if name != "raw/manifest.json":
+                        self.write_native_manifest()
+                    passed, output = self.audit()
+                    self.assertFalse(passed)
+                    self.assertIn(Path(name).name, output)
+                    path.write_bytes(original)
+                    self.write_native_manifest()
+
+    def test_native051_manifest_inventory_must_cover_required_files_and_final_byte_counts(self):
+        self.native051_layout()
+        manifest = self.capture / "raw" / "manifest.json"
+        original = json.loads(manifest.read_text(encoding="utf-8"))
+        for mode in ("missing", "size", "duplicate", "bad_hash", "outside"):
+            with self.subTest(mode=mode):
+                data = json.loads(json.dumps(original))
+                if mode == "missing":
+                    data["files"].pop(0)
+                elif mode == "size":
+                    data["files"][0]["bytes"] += 1
+                elif mode == "duplicate":
+                    data["files"].append(data["files"][0])
+                elif mode == "bad_hash":
+                    data["files"][0]["sha256"] = "unfinished"
+                else:
+                    data["files"][0]["path"] = "../outside-capture"
+                manifest.write_text(json.dumps(data), encoding="utf-8")
+                self.assertFalse(self.audit()[0])
+        self.write_native_manifest()
+        self.assertTrue(self.audit()[0])
+
+    def test_native051_manifest_must_inventory_optional_native_files_too(self):
+        self.native051_layout()
+        optional = self.capture / "raw" / "capture_report.json"
+        optional.write_bytes(b'{"native_optional_report":true}')
+        passed, output = self.audit()
+        self.assertFalse(passed)
+        self.assertIn("unlisted capture file", output)
+        self.assertIn("capture_report.json", output)
+        self.write_native_manifest()
+        self.assertTrue(self.audit()[0])
+        optional.unlink()
+        self.assertFalse(self.audit()[0], "A listed optional file cannot disappear after the final inventory")
+
+    def test_native_flat_capture_paths_match_native_raw_folder_fallback(self):
+        (self.capture / "raw" / "input_events.csv").rename(self.capture / "input_events.csv")
+        (self.capture / "raw").rmdir()
+        self.assertEqual(validation.capture_file(self.capture, "raw/input_events.csv"), self.capture / "input_events.csv")
+        self.assertTrue(self.audit()[0])
 
     def test_success_requires_native_success_and_all_artifacts(self):
         self.assertTrue(self.audit()[0])

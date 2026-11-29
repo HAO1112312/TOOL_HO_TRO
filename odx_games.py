@@ -49,6 +49,10 @@ def _prepare_launch(game=None):
                 raise ValueError("Invalid native configuration")
             if "RecordAudio" in config and type(config["RecordAudio"]) is not bool:
                 raise ValueError("Invalid audio configuration")
+            if "RecordWithObs" in config and type(config["RecordWithObs"]) is not bool:
+                raise ValueError("Invalid recording backend configuration")
+            if config.get("RecordWithObs") is True:
+                return False, _MESSAGES["GAME_OBS_BACKEND_ACTIVE"]
             changed = config.get("RecordAudio") is not True
             config["RecordAudio"] = True
             if game is not None:
@@ -92,6 +96,7 @@ _MESSAGES = {
     "GAME_CAPTURE_BUSY": "Odx đang quay hoặc lưu; chưa thay đổi nguồn quay hay âm thanh.",
     "GAME_CAPTURE_LOCKED": "Odx đang khóa cấu hình trong room; chưa đổi nguồn/hồ sơ game.",
     "GAME_AUDIO_DISABLED": "Odx đang khóa ghi âm thanh; chưa xác nhận ghi âm.",
+    "GAME_OBS_BACKEND_ACTIVE": "Odx đang chọn quay bằng OBS. Hãy tắt tùy chọn quay bằng OBS trong Odx trước khi tool tự chọn nguồn và bật ghi âm trực tiếp.",
     "GAME_SELECTION_CHANGED": "Lựa chọn Odx đã thay đổi trong lúc chuẩn bị; chưa ghi đè lựa chọn mới.",
     "GAME_PROCESS_EXITED": "Cửa sổ game vừa đóng hoặc thay đổi; chưa cho quay.",
     "GAME_READBACK_FAILED": "Odx chưa xác nhận đủ nguồn game, hồ sơ game và ghi âm.",
@@ -243,6 +248,7 @@ function Get-GameControl([string]$id) {
     return $item
 }
 function Test-GameBusy {
+    Test-GameDirectBackend
     $button=Get-GameControl 'StartStopButton'
     $label=Normalize-GameLabel ([string]$button.Current.Name)
     if($label -match '^(end round|ket thuc round|cancel recording|huy quay|stop recording|dung quay|stopping|dang dung|processing|dang xu ly|saving|dang luu)') {
@@ -253,12 +259,25 @@ function Normalize-GameLabel([string]$label) {
     $text=$label.Normalize([Text.NormalizationForm]::FormD).ToLowerInvariant()
     return ([regex]::Replace($text,'\p{Mn}','').Replace('đ','d')).Trim()
 }
+function Test-GameDirectBackend {
+    # Older Odx versions have no OBS selector. Newer versions may leave a
+    # checked AudioBox disabled while OBS, rather than Odx, records audio.
+    $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'ObsBox')
+    $box=$win.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    if(-not $box) {return}
+    if($box.Current.ProcessId -ne $script:OdxTargetPid) {throw 'ODX_WINDOW_CHANGED'}
+    if($box.Current.ControlType -ne [System.Windows.Automation.ControlType]::CheckBox) {throw 'GAME_UI_ERROR'}
+    $state=$box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
+    if($state -eq [System.Windows.Automation.ToggleState]::On) {throw 'GAME_OBS_BACKEND_ACTIVE'}
+    if($state -ne [System.Windows.Automation.ToggleState]::Off) {throw 'GAME_UI_ERROR'}
+}
 function Get-GameAudio {
     $box=Get-GameControl 'AudioBox'
     if($box.Current.ControlType -ne [System.Windows.Automation.ControlType]::CheckBox) {throw 'GAME_UI_LOADING'}
     return $box
 }
 function Test-GameAudio($box) {
+    Test-GameDirectBackend
     return $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On
 }
 function Set-GameAudio($box,[bool]$wanted) {

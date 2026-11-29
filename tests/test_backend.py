@@ -32,16 +32,25 @@ class BackendTests(unittest.TestCase):
     def test_version_badge_reads_the_selected_nested_install(self):
         root = os.path.join("selected", "odx-capture-0.3.8-win-x64", "odx-capture-0.3.8-win-x64")
         expected = os.path.join(root, "bin", "odx-app.exe")
-        with patch.object(backend, "get_odx_root", return_value=root), \
+        with patch.object(backend, "ODX_ROOT", root), \
              patch.object(backend.os.path, "exists", side_effect=lambda path: path == expected), \
              patch.object(backend, "get_odx_file_version", return_value=(0, 3, 8, 0)) as version:
             self.assertEqual(backend.get_odx_version_display(), "v0.3.8")
         version.assert_called_once_with(expected)
 
     def test_missing_install_never_claims_old_odx_version(self):
-        with patch.object(backend, "get_odx_root", return_value="missing-install"), \
+        with patch.object(backend, "ODX_ROOT", "missing-install"), \
              patch.object(backend.os.path, "exists", return_value=False):
             self.assertEqual(backend.get_odx_version_display(), "chưa xác định")
+
+    def test_version_badge_does_not_switch_engine_when_an_update_appears(self):
+        with patch.object(backend, 'ODX_ROOT', 'selected-native'), \
+             patch.object(backend, 'get_odx_root', return_value='newly-installed-native') as discover, \
+             patch.object(backend.os.path, 'exists', return_value=True), \
+             patch.object(backend, 'get_odx_file_version', return_value=(0, 5, 1, 0)) as version:
+            self.assertEqual(backend.get_odx_version_display(), 'v0.5.1')
+        discover.assert_not_called()
+        version.assert_called_once_with(os.path.join('selected-native', 'bin', 'odx-app.exe'))
 
     def test_import_has_no_process_or_handler_side_effects(self):
         with patch("atexit.register") as register, patch("subprocess.run") as run, patch.object(backend._runtime, "setup_process_protection") as protection:
@@ -1291,6 +1300,21 @@ class TaskCollisionTests(unittest.TestCase):
                 exists, path = backend.is_task_already_recorded(task)
                 self.assertTrue(exists)
                 self.assertTrue(Path(path).exists())
+
+    def test_upgrade_reserves_tasks_and_fix_names_in_other_native_packages(self):
+        previous = self.root.parent / 'odx-capture-0.3.8'
+        old_captures = previous / 'data' / 'captures'
+        old_captures.mkdir(parents=True)
+        (old_captures / 'task-01').mkdir()
+        (old_captures / 'task-01-fix1.cancelled-20261129').mkdir()
+        with patch.object(backend, 'find_all_odx_roots', return_value=[
+                ((0, 5, 1, 0), str(self.root)), ((0, 3, 8, 0), str(previous))]):
+            self.assertEqual(backend.is_task_already_recorded('task-01'),
+                             (True, str(old_captures / 'task-01')))
+            self.assertEqual(backend.get_next_available_fix_task_id('task-01'), 'task-01-fix2')
+            paths = backend._task_capture_roots()
+            self.assertEqual(paths.count(str(self.captures)), 1)
+            self.assertEqual(backend.is_task_already_recorded('task-02'), (False, ''))
 
     def test_file_name_collision_blocks_but_nearby_task_names_do_not(self):
         (self.captures / "task-01").write_text("reserved", encoding="utf-8")

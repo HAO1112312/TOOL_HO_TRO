@@ -58,6 +58,15 @@ class DiagnosticTests(unittest.TestCase):
         check = next(item for item in report["checks"] if item["name"] == "Tkinter")
         self.assertIn("init.tcl", check["detail"])
 
+    def test_required_native_version_is_checked_without_starting_it(self):
+        (self.tool / 'version.json').write_text(json.dumps({'min_odx_version': '0.5.1'}))
+        with mock.patch.object(diagnostics, 'odx_compatibility_error', return_value='Native too old') as verify:
+            report = self.collect()
+        self.assertFalse(report['ok'])
+        self.assertEqual(next(item for item in report['checks'] if item['name'] == 'Odx version')['detail'],
+                         'Native too old')
+        verify.assert_called_once_with(self.root, '0.5.1')
+
     def test_hidden_tk_window_is_destroyed_after_preflight(self):
         fake_root = mock.Mock()
         fake_root.tk.call.return_value = "8.6.12"

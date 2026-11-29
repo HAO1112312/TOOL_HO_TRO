@@ -45,6 +45,7 @@ $script:game=New-Object System.Windows.Controls.ComboBox
 $script:audio=New-Object System.Windows.Controls.CheckBox
 $script:refresh=New-Object System.Windows.Controls.Button
 $script:start=New-Object System.Windows.Controls.Button
+$script:obs=$null
 [System.Windows.Automation.AutomationProperties]::SetAutomationId($source,'SourceBox')
 [System.Windows.Automation.AutomationProperties]::SetAutomationId($game,'GameBox')
 [System.Windows.Automation.AutomationProperties]::SetAutomationId($audio,'AudioBox')
@@ -63,6 +64,13 @@ if($Initial -eq 'locked') {$source.IsEnabled=$false;$game.IsEnabled=$false}
 if($Initial -eq 'busy') {$start.Content='Kết thúc round (F10)'}
 if($Initial -eq 'saving') {$start.Content='Đang lưu...'}
 if($Initial -eq 'audio-locked') {$audio.IsEnabled=$false}
+if($Initial -in @('obs-on','obs-off')) {
+    $script:obs=New-Object System.Windows.Controls.CheckBox
+    [System.Windows.Automation.AutomationProperties]::SetAutomationId($obs,'ObsBox')
+    $obs.Content='Record with OBS';$obs.IsChecked=($Initial -eq 'obs-on')
+    if($obs.IsChecked) {$audio.IsChecked=$true;$audio.IsEnabled=$false}
+    $panel.Children.Add($obs)|Out-Null
+}
 if($Initial -eq 'locked-correct') {
     $source.SelectedIndex=2;$game.SelectedItem=$Profile;$audio.IsChecked=$true
     $source.IsEnabled=$false;$game.IsEnabled=$false;$audio.IsEnabled=$false
@@ -91,10 +99,13 @@ $script:timer=New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval=[TimeSpan]::FromMilliseconds(30)
 $timer.Add_Tick({
     if(Test-Path -LiteralPath $CommandPath) {
-        $command=[IO.File]::ReadAllText($CommandPath);Remove-Item -LiteralPath $CommandPath
+        $command=[IO.File]::ReadAllText($CommandPath)
         if($command -eq 'minimize') {[GameFixtureWindow]::ShowWindow([IntPtr]$script:hwnd,7)|Out-Null}
         if($command -eq 'hide') {[GameFixtureWindow]::ShowWindow([IntPtr]$script:hwnd,0)|Out-Null}
         Write-State
+        # Acknowledge after applying the fixture command, so the test cannot
+        # sample its preservation baseline before ShowWindow runs.
+        Remove-Item -LiteralPath $CommandPath
     }
 })
 $w.Add_ContentRendered({
@@ -174,9 +185,21 @@ class GameCaptureNativeTests(unittest.TestCase):
                 if command:
                     command_path.write_text(command, encoding="utf-8")
                     deadline = time.monotonic() + 3
-                    while command_path.exists() and time.monotonic() < deadline:
+                    wanted_state = (command != "hide", command == "minimize")
+                    settled_samples = 0
+                    while time.monotonic() < deadline:
+                        actual_state = (bool(ctypes.windll.user32.IsWindowVisible(before["hwnd"])),
+                                        bool(ctypes.windll.user32.IsIconic(before["hwnd"])))
+                        if not command_path.exists() and actual_state == wanted_state:
+                            settled_samples += 1
+                            if settled_samples == 2:
+                                break
+                        else:
+                            settled_samples = 0
                         time.sleep(.02)
-                    self.assertFalse(command_path.exists())
+                    self.assertFalse(command_path.exists(), "Fixture command was not acknowledged")
+                    self.assertEqual(settled_samples, 2,
+                                     "Fixture must reach its requested window state before automation")
                 foreground = ctypes.windll.user32.GetForegroundWindow()
                 original_visible = bool(ctypes.windll.user32.IsWindowVisible(before["hwnd"]))
                 original_minimized = bool(ctypes.windll.user32.IsIconic(before["hwnd"]))
@@ -264,6 +287,15 @@ class GameCaptureNativeTests(unittest.TestCase):
 
     def test_disabled_audio_cannot_be_silently_accepted(self):
         self._case(initial="audio-locked", audio_only=True, expect_error="GAME_AUDIO_DISABLED")
+
+    def test_obs_mode_cannot_claim_checked_disabled_audio_is_direct_recording(self):
+        for audio_only in (False, True):
+            with self.subTest(audio_only=audio_only):
+                self._case(initial="obs-on", audio_only=audio_only, command="hide",
+                           expect_error="GAME_OBS_BACKEND_ACTIVE")
+
+    def test_new_native_direct_backend_accepts_unchecked_obs_selector(self):
+        self._case(initial="obs-off", command="minimize")
 
     def test_loading_configuration_is_cancellable(self):
         self._case(initial="stale", cancelled=True)

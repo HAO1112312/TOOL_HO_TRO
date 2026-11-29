@@ -49,7 +49,8 @@ def get_odx_root():
     return _runtime.resolve_odx_root(TOOL_DIR)
 
 def get_odx_version_display():
-    root = get_odx_root()
+    # Report this process's selected engine, even if another package appears.
+    root = ODX_ROOT
     app_exe = os.path.join(root, "bin", "odx-app.exe")
     cap_exe = os.path.join(root, "Odx Capture.exe")
     target = app_exe if os.path.exists(app_exe) else cap_exe
@@ -900,11 +901,19 @@ def configure_desktop_test_capture(timeout=12):
     return set_capture_test_mode(True, timeout=timeout)
 
 def _task_capture_roots():
-    return [
-        os.path.join(ODX_ROOT, "data", "captures"),
-        os.path.join(os.path.dirname(ODX_ROOT), "captures"),
-        os.path.join(ODX_ROOT, "captures"),
-    ]
+    # An engine upgrade must not make older takes available for overwriting.
+    # Discovery is bounded to configured/local packages, never capture contents.
+    native_roots = [ODX_ROOT] + [root for _, root in find_all_odx_roots()]
+    result, seen = [], set()
+    for root in native_roots:
+        for path in (os.path.join(root, "data", "captures"),
+                     os.path.join(os.path.dirname(root), "captures"),
+                     os.path.join(root, "captures")):
+            key = os.path.normcase(os.path.abspath(path))
+            if key not in seen:
+                seen.add(key)
+                result.append(path)
+    return result
 
 
 def _task_capture_entries(parent):

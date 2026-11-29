@@ -70,6 +70,31 @@ class GameLaunchTests(unittest.TestCase):
         self.assertFalse(games.prepare_audio_capture_launch()[0])
         self.assertEqual(self.native.read_text(), '{"RecordAudio":"false"}')
 
+    def test_obs_mode_is_preserved_and_blocks_both_launch_preparations(self):
+        original = json.dumps(dict(self.original, RecordWithObs=True))
+        self.native.write_text(original, encoding="utf-8")
+        for prepare in (games.prepare_audio_capture_launch,
+                        lambda: games.prepare_game_capture_launch("arma3")):
+            with self.subTest(prepare=prepare), patch.object(backend, "_write_capture_test_json") as write:
+                success, error = prepare()
+                self.assertFalse(success)
+                self.assertIn("OBS", error)
+                self.assertEqual(self.native.read_text(), original)
+                write.assert_not_called()
+
+    def test_malformed_obs_flag_is_preserved(self):
+        for flag in ("false", 0, None, []):
+            with self.subTest(flag=flag):
+                original = json.dumps(dict(self.original, RecordWithObs=flag))
+                self.native.write_text(original, encoding="utf-8")
+                self.assertFalse(games.prepare_audio_capture_launch()[0])
+                self.assertEqual(self.native.read_text(), original)
+
+    def test_explicit_direct_backend_is_preserved(self):
+        self.native.write_text(json.dumps(dict(self.original, RecordWithObs=False)), encoding="utf-8")
+        self.assertTrue(games.prepare_game_capture_launch("arma3")[0])
+        self.assertIs(json.loads(self.native.read_text())["RecordWithObs"], False)
+
     def test_process_catalog_matches_native_arma_profiles(self):
         with patch.object(backend, "is_game_running", side_effect=lambda name: name == "ArmaReforger.exe"):
             self.assertTrue(games.game_process_running("arma-reforger"))
@@ -117,6 +142,14 @@ class GameWorkerTests(unittest.TestCase):
         self.assertFalse(worker.success)
         self.assertIn("GAME_CAPTURE_BUSY", worker.error)
         self.assertEqual(len(calls), 1)
+
+    def test_obs_backend_error_never_attempts_configuration_mutation(self):
+        for game in ("arma3", None):
+            with self.subTest(game=game):
+                worker, calls = self.run_worker([games.GameCaptureError("GAME_OBS_BACKEND_ACTIVE")], game=game)
+                self.assertFalse(worker.success)
+                self.assertIn("GAME_OBS_BACKEND_ACTIVE", worker.error)
+                self.assertEqual([call.args[2] for call in calls], ["inspect"])
 
     def test_cancelled_before_owned_window_lookup(self):
         cancel = threading.Event()

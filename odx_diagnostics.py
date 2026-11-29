@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from odx_runtime import resolve_odx_root
+from odx_runtime import resolve_odx_root, odx_compatibility_error
 
 
 CLEANUP_DISABLED_MESSAGE = (
@@ -44,6 +44,10 @@ def collect_diagnostics():
             if not isinstance(value, dict):
                 raise ValueError("JSON root must be an object")
             checks.append({"name": name, "ok": True, "detail": "JSON OK"})
+            if name == "version.json" and value.get("min_odx_version"):
+                error = odx_compatibility_error(root, value["min_odx_version"])
+                checks.append({"name": "Odx version", "ok": not error,
+                               "detail": error or f"Odx >= {value['min_odx_version']}; GUI/CLI đồng bộ"})
         except (OSError, ValueError) as exc:
             checks.append({"name": name, "ok": False, "detail": str(exc)})
     return {"ok": all(check["ok"] for check in checks), "odx_root": str(root), "checks": checks}

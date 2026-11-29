@@ -16,6 +16,7 @@ REQUIRED_FILES = (
     "video.mp4", "frames.csv", "frames_bin.bin", "player.json",
     "session.json", "key_bindings.json", "raw/input_events.csv",
 )
+DELIVERED_FILES = ("episode.json", "frames.parquet", "sensors.json")
 _BUTTONS = {
     "left", "mouseleft", "leftbutton", "lbutton", "right", "mouseright",
     "rightbutton", "rbutton", "middle", "mousemiddle", "middlebutton", "mbutton",
@@ -25,6 +26,97 @@ _RAW_KINDS = {
     "key_down", "key_up", "button_down", "button_up", "mouse_move",
     "action_start", "action_end", "mouse_wheel", "mouse_scroll", "wheel", "scroll",
 }
+
+
+def capture_file(capture_dir, name):
+    """Resolve old and 0.5.1 capture paths using native CaptureFolder rules.
+
+    Native 0.5.1 keeps its delivered episode at the root, the video under videos,
+    and legacy audit data under raw. During finalization those files may still
+    be at the root, so resolve each file as the native validator does.
+    """
+    target = Path(capture_dir)
+    if name == "video.mp4":
+        video = target / "videos" / "pov.mp4"
+        return video if video.is_file() else target / name
+    relative = Path(name)
+    if relative.parts[:1] == ("raw",):
+        return (target / "raw" if (target / "raw").is_dir() else target) / Path(*relative.parts[1:])
+    original = target / relative
+    if original.is_file() or name in DELIVERED_FILES:
+        return original
+    return (target / "raw" if (target / "raw").is_dir() else target) / relative
+
+
+def _required_capture_files(target, is_room_mode=True):
+    names = REQUIRED_FILES + (("events.jsonl",) if is_room_mode else ())
+    target = Path(target)
+    if (target / "videos" / "pov.mp4").exists() or any((target / name).exists() for name in DELIVERED_FILES):
+        # KeepRoundFiles emits ALL OK before sealing the episode and writing
+        # the final manifest. Its presence is a required local save barrier.
+        names += DELIVERED_FILES + (("raw/manifest.json",) if is_room_mode else ())
+    return tuple((name, capture_file(target, name)) for name in names)
+
+
+def _delivered_capture_files(target, required):
+    """Read the native final inventory; do not infer gameplay quality rules."""
+    if not any(name == "episode.json" for name, _ in required):
+        return (), []
+    target = Path(target)
+    problems = []
+    for name in ("episode.json", "sensors.json"):
+        try:
+            with (target / name).open("r", encoding="utf-8-sig") as stream:
+                if not isinstance(json.load(stream), dict):
+                    raise ValueError("must be a JSON object")
+        except (OSError, UnicodeError, ValueError, TypeError) as exc:
+            problems.append(f"{name}: {exc}")
+    manifest = capture_file(target, "raw/manifest.json")
+    if not any(name == "raw/manifest.json" for name, _ in required) and not manifest.exists():
+        # Standalone builds seal an episode without AgentClient's room manifest.
+        return (), problems
+    try:
+        with manifest.open("r", encoding="utf-8-sig") as stream:
+            data = json.load(stream)
+        entries = data.get("files") if isinstance(data, dict) else None
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("files must be a nonempty array")
+        files = {}
+        for entry in entries:
+            name = entry.get("path") if isinstance(entry, dict) else None
+            size = entry.get("bytes") if isinstance(entry, dict) else None
+            digest = entry.get("sha256") if isinstance(entry, dict) else None
+            if (not isinstance(name, str) or not name or "\\" in name or ":" in name or
+                    name.startswith("/") or any(part in {"", ".", ".."} for part in name.split("/"))):
+                raise ValueError("invalid relative file path")
+            path = target / name
+            if not path.resolve().is_relative_to(target.resolve()) or path == manifest:
+                raise ValueError("file path is outside capture or refers to manifest itself")
+            key = os.path.normcase(str(path))
+            if key in files:
+                raise ValueError(f"duplicate file: {name}")
+            if type(size) is not int or size < 0 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+                raise ValueError(f"invalid native bytes/sha256 fields: {name}")
+            files[key] = (path, size)
+        for name, path in required:
+            if path != manifest and os.path.normcase(str(path)) not in files:
+                problems.append(f"raw/manifest.json: missing inventory entry for {path.relative_to(target)}")
+        # Native Manifest.Write inventories every recursive capture file. A late
+        # optional report/stream must not escape stability checks merely because
+        # an earlier inventory did not list it yet.
+        for path in target.rglob("*"):
+            if path.is_file() and path != manifest and os.path.normcase(str(path)) not in files:
+                problems.append(f"raw/manifest.json: unlisted capture file {path.relative_to(target)}")
+        for path, expected_size in files.values():
+            try:
+                if not path.is_file() or path.stat().st_size != expected_size:
+                    raise ValueError("file missing or byte count does not match final manifest")
+            except (OSError, ValueError) as exc:
+                problems.append(f"{path.relative_to(target)}: {exc}")
+        return tuple(path for path, _ in files.values()), problems
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        problems.append(f"raw/manifest.json: {exc}")
+        return (), problems
 
 
 def _button_allowed(value):
@@ -69,18 +161,18 @@ def _input_video_window(target):
     This metadata is used only to scope key-binding checks.
     """
     try:
-        with open(target / "session.json", "r", encoding="utf-8-sig") as stream:
+        with open(capture_file(target, "session.json"), "r", encoding="utf-8-sig") as stream:
             session = json.load(stream)
         count, fps = session.get("frame_count"), session.get("fps")
         if type(count) is not int or count <= 0:
             raise ValueError("session.json has no valid frame_count")
         if type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0:
             raise ValueError("session.json has no valid fps")
-        delivered_rows = sum(1 for _ in _csv_rows(target / "frames.csv", {"input_mouse_buttons"}))
+        delivered_rows = sum(1 for _ in _csv_rows(capture_file(target, "frames.csv"), {"input_mouse_buttons"}))
         if delivered_rows != count:
             raise ValueError("session.json frame_count does not match delivered frames.csv rows")
         first, last, rows = None, None, 0
-        for number, row in _csv_rows(target / "raw" / "video_frames.csv", {"frame_index", "t_grid_qpc_ms"}):
+        for number, row in _csv_rows(capture_file(target, "raw/video_frames.csv"), {"frame_index", "t_grid_qpc_ms"}):
             if int(row["frame_index"]) != rows:
                 raise ValueError(f"raw/video_frames.csv has unexpected frame_index at row {number}")
             grid = float(row["t_grid_qpc_ms"])
@@ -115,7 +207,7 @@ def inspect_input_data(target_path):
 
     keyboard_bindings = None
     try:
-        with open(target / "key_bindings.json", "r", encoding="utf-8-sig") as stream:
+        with open(capture_file(target, "key_bindings.json"), "r", encoding="utf-8-sig") as stream:
             data = json.load(stream)
         bindings = data.get("bindings") if isinstance(data, dict) else None
         if not isinstance(bindings, dict) or not bindings:
@@ -152,7 +244,7 @@ def inspect_input_data(target_path):
         held_before_video.clear()
 
     try:
-        for number, row in _csv_rows(target / "raw" / "input_events.csv", {"kind", "value"}):
+        for number, row in _csv_rows(capture_file(target, "raw/input_events.csv"), {"kind", "value"}):
             kind = row["kind"].strip().lower()
             value = row["value"] if kind in {"key_down", "key_up"} else row["value"].strip()
             if kind not in _RAW_KINDS:
@@ -198,7 +290,7 @@ def inspect_input_data(target_path):
 
     try:
         rows = 0
-        for number, row in _csv_rows(target / "frames.csv", {"input_mouse_buttons"}):
+        for number, row in _csv_rows(capture_file(target, "frames.csv"), {"input_mouse_buttons"}):
             rows += 1
             for button in _button_values(row["input_mouse_buttons"]):
                 if not _button_allowed(button):
@@ -254,17 +346,19 @@ def validate_and_inspect_capture(target_path, is_room_mode=True, odx_root=None, 
     if not target.is_dir():
         emit("  [FAIL] Khong tim thay thu muc capture.")
         return False
-    required = list(REQUIRED_FILES) + (["events.jsonl"] if is_room_mode else [])
     missing = []
-    for name in required:
-        path = target / name
+    required = _required_capture_files(target, is_room_mode)
+    for name, path in required:
         try:
             present = path.is_file() and path.stat().st_size > 0
         except OSError:
             present = False
         if not present:
             missing.append(name)
-            emit(f"  [FAIL] File thieu hoac rong: {name}")
+            emit(f"  [FAIL] File thieu hoac rong: {path.relative_to(target)}")
+    _, delivered_problems = _delivered_capture_files(target, required)
+    for problem in delivered_problems:
+        emit(f"  [FAIL] {problem}")
     input_ok, input_problems = inspect_input_data(target)
     for problem in input_problems:
         emit(f"  [FAIL] {problem}")
@@ -295,7 +389,7 @@ def validate_and_inspect_capture(target_path, is_room_mode=True, odx_root=None, 
             emit(f"  [FAIL] ODX validator stderr: {result.stderr.strip()}")
     except (OSError, ValueError, TypeError, UnicodeError, subprocess.SubprocessError) as exc:
         emit(f"  [FAIL] Khong the xac nhan ket qua ODX validate: {exc}")
-    passed = not missing and input_ok and native_ok
+    passed = not missing and not delivered_problems and input_ok and native_ok
     status = "PASS" if passed else "FAIL / CHUA DAT"
     emit(f"  ==> {status} (ODX: {native_summary})")
     emit("=" * 72)
@@ -314,7 +408,7 @@ class CaptureAuditResult:
 def capture_duration_seconds(target):
     """Read the actual native session duration without changing capture data."""
     try:
-        data = json.loads((Path(target) / "session.json").read_text(encoding="utf-8-sig"))
+        data = json.loads(capture_file(target, "session.json").read_text(encoding="utf-8-sig"))
         value = data.get("duration_seconds")
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
             return float(value)
@@ -326,22 +420,28 @@ def capture_duration_seconds(target):
 def _capture_snapshot(target):
     """All room artifacts must exist and stop changing before/through an audit."""
     signature, problems = [], []
-    for name in REQUIRED_FILES + ("events.jsonl",):
-        path = Path(target) / name
+    required = _required_capture_files(target)
+    inventory, delivered_problems = _delivered_capture_files(target, required)
+    problems.extend(delivered_problems)
+    paths = dict((str(path), path) for _, path in required)
+    required_paths = set(paths)
+    paths.update((str(path), path) for path in inventory)
+    for path in paths.values():
         try:
             stat = path.stat()
-            if not path.is_file() or stat.st_size <= 0:
+            if not path.is_file() or (str(path) in required_paths and stat.st_size <= 0):
                 raise ValueError("thiếu hoặc rỗng")
-            signature.append((name, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+            signature.append((str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns))
         except (OSError, ValueError) as exc:
-            problems.append(f"{name}: {exc}")
+            problems.append(f"{path.relative_to(Path(target))}: {exc}")
     # Optional native frame timing scopes raw keyboard events. Watch both late
     # arrival and changes through the audit without requiring it for old files
     # whose keyboard inputs are all explicitly bound.
     name = "raw/video_frames.csv"
     try:
-        stat = (Path(target) / name).stat()
-        signature.append((name, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        path = capture_file(target, name)
+        stat = path.stat()
+        signature.append((str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns))
     except OSError:
         signature.append((name, None))
     return tuple(signature), problems

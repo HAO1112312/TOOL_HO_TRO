@@ -116,6 +116,43 @@ class RootDiscoveryTests(unittest.TestCase):
         self.assertEqual(runtime.get_odx_file_version("odx-capture-0.12.35/bin/odx.exe"), (0, 12, 35, 0))
 
 
+class NativeCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='odx-version-check-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / 'odx-capture-9.9.9'
+        (self.root / 'bin').mkdir(parents=True)
+        for name in ('odx.exe', 'odx-app.exe'):
+            (self.root / 'bin' / name).write_bytes(b'never executed')
+
+    def test_missing_or_unknown_binary_is_not_verified_from_its_folder_name(self):
+        with patch.object(runtime, 'get_odx_file_version', return_value=(0, 0, 0, 0)) as version:
+            self.assertIn('Không xác minh', runtime.odx_compatibility_error(self.root, '0.5.1'))
+            self.assertIs(version.call_args.kwargs['allow_path_fallback'], False)
+        (self.root / 'bin' / 'odx-app.exe').unlink()
+        self.assertIn('Thiếu bin/odx-app.exe', runtime.odx_compatibility_error(self.root, '0.5.1'))
+
+    def test_old_or_mixed_binaries_block_but_matching_new_versions_pass(self):
+        for values, expected in (
+            ([(0, 3, 8, 0)], 'Tool cần Odx 0.5.1'),
+            ([(0, 5, 1, 0), (0, 5, 2, 0)], 'khác phiên bản'),
+            ([(0, 5, 1, 0), (0, 5, 1, 0)], ''),
+            ([(0, 6, 0, 0), (0, 6, 0, 0)], ''),
+        ):
+            with self.subTest(values=values), patch.object(runtime, 'get_odx_file_version', side_effect=values):
+                error = runtime.odx_compatibility_error(self.root, '0.5.1')
+                self.assertIn(expected, error) if expected else self.assertEqual(error, '')
+
+    def test_malformed_requirement_is_reported(self):
+        self.assertIn('version.json', runtime.odx_compatibility_error(self.root, 'bad-version'))
+
+    def test_strict_version_check_ignores_a_newer_folder_label(self):
+        with patch.object(runtime.ctypes, 'WinDLL', side_effect=OSError('no version resource'), create=True):
+            self.assertEqual(runtime.get_odx_file_version(self.root / 'bin/odx.exe'), (9, 9, 9, 0))
+            self.assertEqual(runtime.get_odx_file_version(self.root / 'bin/odx.exe', allow_path_fallback=False),
+                             (0, 0, 0, 0))
+
+
 class ManagedProcessTests(unittest.TestCase):
     def setUp(self):
         self.old = dict(runtime._managed_processes)

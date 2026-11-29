@@ -434,7 +434,7 @@ class OdxAutoPilotGUI:
         self.btn_nav_player.pack(side="left", padx=6)
 
         self.btn_nav_audit = tk.Button(
-            nav_bar, text="🔍 KIỂM ĐỊNH (AUDIT 8 FILE)", font=("Segoe UI", 10, "bold"),
+            nav_bar, text="🔍 KIỂM ĐỊNH CAPTURE", font=("Segoe UI", 10, "bold"),
             relief="flat", cursor="hand2", padx=16, pady=6,
             command=lambda: self.switch_mode("AUDIT")
         )
@@ -1504,6 +1504,12 @@ class OdxAutoPilotGUI:
         return hwnd if hwnd and be.is_managed_odx_window(hwnd) else None
 
     def odx_gui_executable(self):
+        from odx_runtime import odx_compatibility_error
+        minimum = get_current_version_info().get("min_odx_version")
+        if minimum:
+            error = odx_compatibility_error(be.ODX_ROOT, minimum)
+            if error:
+                raise RuntimeError(error)
         # Own the actual GUI PID. The package bootstrap can spawn it and exit
         # before the job assignment, leaving a visible but unowned window.
         for relative in (("bin", "odx-app.exe"), ("Odx Capture.exe",)):
@@ -1982,7 +1988,7 @@ class OdxAutoPilotGUI:
         if not existing:
             try:
                 exe_path = self.odx_gui_executable()
-            except FileNotFoundError as exc:
+            except (FileNotFoundError, RuntimeError) as exc:
                 messagebox.showerror("Lỗi", str(exc))
                 return
         else:

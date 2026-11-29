@@ -1,0 +1,25 @@
+ODX CAPTURE AUTO-PILOT v3.2.19 — 2026-11-29
+
+- Tích hợp Odx v0.5.1; xác minh phiên bản thật của GUI và CLI trước khi mở.
+  Bộ Native thiếu file, cũ hơn 0.5.1 hoặc GUI/CLI lệch phiên bản sẽ báo rõ lỗi.
+  Nhãn phiên bản dùng đúng engine đã chọn khi khởi động tool.
+- Hỗ trợ cấu trúc capture mới: videos/pov.mp4, các file dữ liệu trong raw/,
+  episode.json, frames.parquet và sensors.json. Vẫn đọc được capture kiểu cũ.
+- ALL OK có thể xuất hiện trước khi Odx hoàn tất ghi file. Tool tiếp tục chờ
+  dữ liệu ổn định và manifest hoàn tất trước khi kiểm định/cho tự Ready.
+  Host vẫn cần PASS của mọi Player và PASS cục bộ cùng ALL OK đúng round.
+- Quét trùng task và tên -fix ở cả các bộ Odx cũ còn nằm trong thư mục tool;
+  nâng engine không làm tên task đã quay trở thành tên trống.
+- Giữ tự chọn nguồn/hồ sơ Arma 3, Arma Reforger và bật ghi âm thanh.
+  Khi Odx bật chế độ OBS, tool báo rõ cần tắt tùy chọn OBS để dùng luồng quay
+  trực tiếp hiện tại; không báo ghi âm thành công khi OBS vô hiệu AudioBox.
+- Đổi nhãn kiểm định để phù hợp cấu trúc mới; chuyển hai file kiểm tra/debug
+  tạm khỏi thư mục chính. Không xóa capture, cấu hình hay bộ Odx cũ.
+- Giữ F10 bắt đầu/dừng, F11 chỉ chọn -fix và đồng hồ theo thời điểm ghi thật.
+  Không đóng/khởi động lại Odx khi lỗi hoặc thử lại; chỉ đóng khi bạn đóng tool.
+
+CẬP NHẬT CÙNG v3.2.19 VÀ ODX v0.5.1 TRÊN HOST VÀ MỌI PLAYER.
+Giải nén nguyên thư mục odx-capture-0.5.1-win-x64 vào cạnh các file odx_*.py,
+rồi mở lại tool khi bạn đã sẵn sàng. Bản đang chạy không đổi engine giữa round.
+Gói Cập nhật Online chỉ chứa tool hỗ trợ, không chứa các file Native dung lượng lớn.
+Không chép chung thư mục captures giữa Host và VM/Player.
