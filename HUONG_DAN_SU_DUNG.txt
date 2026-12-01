@@ -1,9 +1,14 @@
 ========================================================================
-     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.19)
+     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.20)
              GIAO DIỆN HIỆN ĐẠI (STUDIO UX/UI) & BACKEND ĐỒNG BỘ
 ========================================================================
 
 ⭐ BƯỚC 1: CÀI ĐẶT
+- Ô Số máy ≥ là mức tối thiểu, tính cả Host. Đặt 1 vẫn cho phép phòng 4
+  người quay khi cả 4 Ready và mọi Player đã xác nhận cấu hình mới. HUD
+  hiển thị 4/4; đặt 4 mà mới có 3 thì tiếp tục chờ đủ máy vào phòng.
+- Nếu người vào/rời phòng hoặc ACK thay đổi trong lúc chuẩn bị, chưa gửi
+  F10; bấm F10 lại để xác nhận danh sách mới. Odx vẫn được giữ mở.
 - Cần bộ Odx từ 0.5.1, GUI/CLI cùng phiên bản. Giải nén nguyên bộ do admin cấp
   cạnh các file odx_*.py trên Host và từng Player/VM. Online chỉ cập nhật tool.
 - Odx 0.5.1 chuyển video vào videos/pov.mp4 và dữ liệu cũ vào raw/. Tool đọc
@@ -19,7 +24,7 @@
   Thiếu bằng chứng thời gian cho phím lạ thì chưa PASS, chờ hoặc kiểm định lại.
 - Host cần PASS cục bộ + Odx ALL OK + PASS kiểm định của mọi Player trước khi
   ghi hoàn tất/tăng task. Player gửi kết quả về Host trước khi tự Ready.
-  Cập nhật cùng v3.2.19 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
+  Cập nhật cùng v3.2.20 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
 - Chưa thêm tiêu chí cho nhãn Input data validity của bên duyệt; tạm để lại
   theo yêu cầu. Các kiểm định sẵn có vẫn hoạt động.
 
@@ -50,7 +55,7 @@
 - F10 dùng nhận diện native đã chuẩn bị, xác minh lại trực tiếp cửa sổ và
   nút Kết thúc đúng Host/room/task trước khi gọi. Không chờ API trên đường
   phát lệnh; xác nhận kết thúc/lưu/kiểm định vẫn theo Odx và server.
-- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.19. Thay file trên
+- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.20. Thay file trên
   đĩa không thay phiên Python đang chạy; bản đang mở vẫn dùng mã lúc khởi động.
 - HUD và đồng hồ Host/Player dùng chung cách hiển thị phần mười giây.
   Player dùng cùng mẫu thời gian cho HUD và giao diện, kể cả khi VM cập nhật chậm.
@@ -157,7 +162,7 @@
 ------------------------------------------------------------------------
 ⭐ ĐỒNG BỘ CẤU HÌNH HOST–PLAYER
 ------------------------------------------------------------------------
-- Cập nhật cùng bản 3.2.19 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
+- Cập nhật cùng bản 3.2.20 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
 - Host là nguồn chung cho mã task, thời lượng đã random, quy tắc random, số máy,
   thời gian nghỉ, tiến trình round, game, ghi âm và các lựa chọn hiển thị HUD.
   Mốc nhắc đổi hành động được chọn một lần cho mỗi yêu cầu bắt đầu, không random

@@ -717,7 +717,7 @@ class OdxAutoPilotGUI:
             ("ent_round_seconds", "Thời lượng (s)", "round_duration_seconds", 240),
             ("ent_random_spread", "Random ± (s)", "random_offset_seconds", 5),
             ("ent_cooldown_seconds", "Nghỉ (s)", "cooldown_between_rounds_seconds", 12),
-            ("ent_target_players", "Số máy", "target_players", 4),
+            ("ent_target_players", "Số máy ≥", "target_players", 4),
         ):
             tk.Label(params, text=label, bg=ModernTheme.BG_CARD, fg=ModernTheme.TEXT_MUTED,
                      font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
@@ -1303,7 +1303,65 @@ class OdxAutoPilotGUI:
         return test_matches and (self.capture_test_mode() or room_game is None or room_game == self.selected_game())
 
     def expected_players(self):
+        """Configured minimum, including Host; all joined Players still count."""
         return max(1, min(4, int(self.config.get("target_players", 4))))
+
+    def room_expected_players(self, members=None):
+        from odx_backend import effective_room_size
+        if members is None:
+            data = getattr(self.tracker, "latest_data", None) if self.tracker else None
+            members = data.get("members", []) if isinstance(data, dict) else []
+        return effective_room_size(members, self.expected_players())
+
+    def round_participant_count(self):
+        players = getattr(self, "_round_audit_players", None)
+        return max(self.expected_players(), len(players) + 1) if isinstance(players, dict) else self.room_expected_players()
+
+    def current_member_ready(self, member, host_id, index):
+        from odx_backend import member_is_ready
+        return member_is_ready(member, host_id, index)
+
+    def start_roster_identity(self, data):
+        members = data.get("members") if isinstance(data, dict) else None
+        host = str(data.get("host") or "").strip() if isinstance(data, dict) else ""
+        if not isinstance(members, list) or not members or not host:
+            raise ValueError("Chưa xác nhận Host và danh sách thành viên của phòng.")
+        ids = [str(member.get("player_id") or "").strip() if isinstance(member, dict) else ""
+               for member in members]
+        if any(not player for player in ids) or len(ids) != len(set(ids)) or host not in ids:
+            raise ValueError("Danh sách phòng thiếu hoặc trùng Player ID; chưa cho quay.")
+        return host, frozenset(ids)
+
+    def check_prepared_start(self, guard, task_id):
+        if not guard or guard["token"] != self._transition_token or task_id != self.active_task_id:
+            raise RuntimeError("Yêu cầu bắt đầu đã thay đổi; hãy bấm F10 lại.")
+        if self.room_code != guard["room"] or not self.tracker:
+            raise RuntimeError("Phiên phòng đã thay đổi; chưa phát lệnh quay.")
+        def check_snapshot(data):
+            if self.start_roster_identity(data) != guard["roster"]:
+                raise RuntimeError("Thành viên phòng đã thay đổi; hãy bấm F10 để xác nhận lại tất cả Player.")
+            if len(data["members"]) < guard["minimum"] or data.get("current_session"):
+                raise RuntimeError("Trạng thái phòng thay đổi trong lúc chuẩn bị; chưa phát lệnh quay.")
+            waiting = [str(member.get("name") or member.get("player_id"))
+                       for index, member in enumerate(data["members"])
+                       if not self.current_member_ready(member, data["host"], index)]
+            if waiting:
+                raise RuntimeError("Thành viên chưa sẵn sàng hoặc còn bận: " + ", ".join(waiting))
+        check_snapshot(self.tracker.latest_data)
+        if (self.tracker.last_error or self.tracker.last_success_at is None
+                or time.monotonic() - self.tracker.last_success_at > 10):
+            raise RuntimeError("Trạng thái phòng đã cũ hoặc mất kết nối; chưa phát lệnh quay.")
+        if guard["server"] is not None:
+            server = guard["server"]
+            if (self._sync_server is not server or server.instance_id != guard["instance"]
+                    or getattr(self, "_sync_start_nonce", None) != guard["nonce"]):
+                raise RuntimeError("Phiên đồng bộ đã thay đổi; hãy bấm F10 lại.")
+            waiting = guard["players"] - server.applied_players(guard["revision"], after=guard["after"])
+            if waiting:
+                raise RuntimeError("Chưa xác nhận cấu hình mới của Player: " + ", ".join(sorted(waiting)))
+        # The tracker can receive another API response while ACKs are checked.
+        # Re-evaluate identity and readiness together on that latest snapshot.
+        check_snapshot(self.tracker.latest_data)
 
     def refresh_tracker_settings(self):
         if self.tracker and getattr(self.tracker, "expected_players", None) != self.expected_players():
@@ -1323,6 +1381,12 @@ class OdxAutoPilotGUI:
         return "choices" if self.abort_state else "idle"
 
     def host_settings_snapshot(self):
+        guard = getattr(self, "_host_start_guard", None)
+        if (guard and guard["token"] == self._transition_token and self.is_counting_down
+                and not self._start_command_sent and guard["settings"] is not None):
+            # Publishing a status-only countdown revision here would clear the
+            # exact configuration ACKs while TaskBox is still being prepared.
+            return dict(guard["settings"])
         self.config.update(self.read_shared_controls())
         task = self.active_task_id
         if (getattr(self, "_sync_start_task", None) == task
@@ -1879,10 +1943,10 @@ class OdxAutoPilotGUI:
             self.btn_auto_fix.config(state="normal", bg="#D97706", fg="#FFFFFF")
         if hasattr(self, "lbl_host_status"):
             self.lbl_host_status.config(
-                text=f"{'[TEST MÀN HÌNH] ' if self.capture_test_mode() else ''}ROOM [{self.room_code}] ĐÃ XÁC NHẬN - CHỜ {self.expected_players()} MÁY SẴN SÀNG",
+                text=f"{'[TEST MÀN HÌNH] ' if self.capture_test_mode() else ''}ROOM [{self.room_code}] ĐÃ XÁC NHẬN - CHỜ TỐI THIỂU {self.expected_players()} MÁY",
                 fg=ModernTheme.ACCENT_GREEN
             )
-        self.log(f"Đã xác nhận phòng [{self.room_code}]. Chờ đủ {self.expected_players()} máy sẵn sàng trước khi quay.", "SUCCESS")
+        self.log(f"Đã xác nhận phòng [{self.room_code}]. Chờ tối thiểu {self.expected_players()} máy; mọi thành viên trong phòng đều phải sẵn sàng.", "SUCCESS")
 
     def reset_host_to_unopened_state(self):
         """Khóa toàn bộ thao tác, reset nút Mở Odx, xóa mã phòng và slot khi Odx bị tắt/dọn sạch"""
@@ -2122,9 +2186,10 @@ class OdxAutoPilotGUI:
             def _update():
                 try:
                     errors = self.report_room_errors(snapshot)
-                    ready_cnt = sum(1 for idx, m in enumerate(members) if not self.current_member_problem(m) and (m.get("ready") or (str(m.get("player_id")) == str(host_id) or (idx == 0 and not host_id))))
-                    expected = self.expected_players()
-                    all_ready = (len(members) == expected and ready_cnt == expected)
+                    ready_cnt = sum(self.current_member_ready(m, host_id, idx) for idx, m in enumerate(members))
+                    expected = self.room_expected_players(members)
+                    all_ready = (ready_cnt == expected and
+                                 self.tracker.is_all_ready(expected=self.expected_players()))
 
                     # Update UI labels
                     for idx in range(4):
@@ -2135,7 +2200,7 @@ class OdxAutoPilotGUI:
                             tag = "[H] " if is_h else ""
                             problem = self.current_member_problem(m)
                             previous_error = any(item.get("task_id") and item.get("player_id") == str(m.get("player_id")) for item in errors)
-                            ready = not problem and (is_h or m.get("ready"))
+                            ready = self.current_member_ready(m, host_id, idx)
                             st = "LỖI" if problem else "Sẵn sàng · lỗi vòng trước" if ready and previous_error else "Lỗi vòng trước" if previous_error else "✓ SẴN SÀNG" if ready else ".. Đang chờ"
                             col = ModernTheme.ACCENT_RED if problem or previous_error else ModernTheme.ACCENT_GREEN if ready else ModernTheme.ACCENT_AMBER
                             self.slot_labels[idx].config(text=f"{tag}{pname}: {st}", fg=col)
@@ -2206,7 +2271,8 @@ class OdxAutoPilotGUI:
             self.log("Cửa sổ Odx hiện tại không do tool khởi chạy; chưa nhận quyền điều khiển.", "ERROR")
             return
         room_data = self.tracker.latest_data if self.tracker else None
-        if self.tracker and (self.tracker.last_error or time.monotonic() - self.tracker.last_success_at > 10):
+        if self.tracker and (self.tracker.last_error or self.tracker.last_success_at is None
+                             or time.monotonic() - self.tracker.last_success_at > 10):
             self.log(f"Trạng thái phòng chưa xác nhận: {self.tracker.last_error or 'dữ liệu đã cũ'}", "WARN")
             return
         if not room_data or not isinstance(room_data.get("members"), list):
@@ -2217,6 +2283,11 @@ class OdxAutoPilotGUI:
             return
         members = room_data["members"]
         host_id = room_data.get("host")
+        try:
+            roster = self.start_roster_identity(room_data)
+        except ValueError as exc:
+            self.log(str(exc), "WARN")
+            return
         current_errors = [dict(task_id="", player_id=str(member.get("player_id") or ""),
                                name=str(member.get("name") or member.get("player_id") or "Odx"),
                                message=self.current_member_problem(member))
@@ -2229,11 +2300,19 @@ class OdxAutoPilotGUI:
             return
         unready = [str(m.get("name") or m.get("player_id")) for idx, m in enumerate(members)
                    if not ((str(m.get("player_id")) == str(host_id)) or (idx == 0 and not host_id))
-                   and not m.get("ready")]
-        expected = self.expected_players()
-        if len(members) != expected or unready or not self.tracker.is_all_ready(expected=expected):
-            self.log(f"Chưa đủ {expected} người sẵn sàng. Đang chờ: {', '.join(unready) or 'thành viên'}.", "WARN")
-            self.overlay.show_roster_hud(f"CHUA DU {expected}/{expected} SAN SANG - CHUA BAT DAU", fg_color="#EF4444")
+                   and not self.current_member_ready(m, host_id, idx)]
+        expected = self.room_expected_players(members)
+        if (len(members) < self.expected_players() or unready
+                or not self.tracker.is_all_ready(expected=self.expected_players())):
+            ready_count = sum(self.current_member_ready(m, host_id, idx) for idx, m in enumerate(members))
+            if len(members) < self.expected_players():
+                detail = f"Phòng có {len(members)}/{expected} máy; còn thiếu {expected - len(members)} máy vào phòng."
+            elif unready:
+                detail = "Player chưa sẵn sàng: " + ", ".join(unready) + "."
+            else:
+                detail = "Phòng hoặc thành viên còn bận; chưa xác nhận sẵn sàng."
+            self.log(detail, "WARN")
+            self.overlay.show_roster_hud(f"{ready_count}/{expected} SAN SANG - CHUA BAT DAU", fg_color="#EF4444")
             return
         self.update_task_id_preview()
         if not self.valid_task_id(self.active_task_id):
@@ -2248,6 +2327,8 @@ class OdxAutoPilotGUI:
             self.show_abort_choices()
             self.log(f"CHẶN QUAY TRÙNG [{self.active_task_id}]: {path}. Chọn F11 để dùng mã -fix mới.", "WARN")
             return
+        start_guard = dict(room=self.room_code, roster=roster, minimum=self.expected_players(),
+                           players=roster[1] - {roster[0]}, server=None, settings=None)
         if getattr(self, "_sync_required", False):
             server = self._sync_server
             if server is None or server.room_code != self.room_code or server.host_id != str(host_id):
@@ -2260,7 +2341,8 @@ class OdxAutoPilotGUI:
                     self._sync_start_after = time.monotonic()
                     self._sync_start_nonce = secrets.token_hex(16)
                     self.plan_action_prompt(self.active_task_id, renew=True)
-                revision = server.publish(self.host_settings_snapshot())
+                settings = self.host_settings_snapshot()
+                revision = server.publish(settings)
                 waiting = {str(m.get("player_id")) for m in members
                            if str(m.get("player_id")) != str(host_id)} - server.applied_players(revision, after=self._sync_start_after)
             except (ValueError, OSError) as exc:
@@ -2272,6 +2354,9 @@ class OdxAutoPilotGUI:
                 self.lbl_host_status.config(text=f"CHỜ PLAYER ĐỒNG BỘ ĐỂ QUAY [{self.active_task_id}]", fg=ModernTheme.ACCENT_AMBER)
                 self.log(f"Chờ Player áp dụng cấu hình bản {revision}: {', '.join(sorted(waiting))}.", "WAIT")
                 return
+            start_guard.update(server=server, settings=settings, revision=revision,
+                               instance=server.instance_id, after=self._sync_start_after,
+                               nonce=self._sync_start_nonce)
         task_id = self.active_task_id
         self._round_audit_task = task_id
         self._round_audit_nonce = getattr(self, "_sync_start_nonce", None)
@@ -2297,6 +2382,8 @@ class OdxAutoPilotGUI:
         self.hide_host_choices()
         self._transition_token += 1
         token = self._transition_token
+        start_guard["token"] = token
+        self._host_start_guard = start_guard
         self._start_command_sent = False
         self._pending_sync_start_task = None
         self._sync_start_after = None
@@ -2316,6 +2403,7 @@ class OdxAutoPilotGUI:
         try:
             if not self.is_running or token != self._transition_token:
                 return
+            guard = getattr(self, "_host_start_guard", None)
             injection = be.set_task_box(task_id)
             if injection:
                 injection.join(timeout=8)
@@ -2345,6 +2433,9 @@ class OdxAutoPilotGUI:
                 exists, path = be.is_task_already_recorded(task_id)
                 if exists:
                     self.post_ui(self.finish_start_collision, token, task_id, path)
+                    return
+                self.check_prepared_start(guard, task_id)
+                if not self.is_running or token != self._transition_token:
                     return
                 self._start_command_sent = True
                 may_have_started = True
@@ -2859,7 +2950,7 @@ class OdxAutoPilotGUI:
         if is_pass and all_ok and not error:
             if getattr(self, "_round_test_mode", False):
                 self._completed_validation_tokens.add((token, task_id))
-                self.log(f"[TEST] Kiểm định cục bộ PASS và ALL OK từ {self.expected_players()} máy: [{task_id}]. Không ghi tiến độ sản xuất.", "SUCCESS")
+                self.log(f"[TEST] Kiểm định cục bộ PASS và ALL OK từ {self.round_participant_count()} máy: [{task_id}]. Không ghi tiến độ sản xuất.", "SUCCESS")
                 if self.var_autoincrement.get():
                     base = re.sub(r"-fix\d+$", "", task_id)
                     match = re.search(r"(\d+)$", base)
@@ -2878,7 +2969,7 @@ class OdxAutoPilotGUI:
                 self.log(f"Task gốc [{task_id}] đã được tính vào tiến độ; không tăng lần hai.", "PROGRESS")
                 return
             self.announced_all_ok.add(task_id)
-            self.log(f"PASS cục bộ và ALL OK từ {self.expected_players()} máy: [{task_id}].", "SUCCESS")
+            self.log(f"PASS cục bộ và ALL OK từ {self.round_participant_count()} máy: [{task_id}].", "SUCCESS")
             if next_task:
                 self.select_task_id(next_task)
             if self.batch_complete():

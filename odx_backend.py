@@ -595,7 +595,9 @@ def _capture_test_selection_script(context, action, original=None, applied=None,
         "source_labels": _desktop_source_names, "game_labels": _raw_profile_names,
     }
     encoded = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
-    return r"""
+    from odx_uia import capture_action_preamble
+    preamble = capture_action_preamble() if action in ("apply", "restore") else ""
+    return preamble + r"""
 $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__REQUEST__')) | ConvertFrom-Json
 if ($script:OdxTargetHwnd.ToInt64() -ne [Int64]$request.hwnd -or
     $script:OdxTargetPid -ne [int]$request.pid) { throw 'ODX_WINDOW_CHANGED' }
@@ -643,28 +645,24 @@ function Find-CaptureChoice($box, [string]$name) {
 function Set-CaptureChoice($box, $item, [string]$name) {
     if ((Get-CaptureChoice $box) -ceq $name) { return }
     if (-not $box.Current.IsEnabled) { throw 'CAPTURE_COMBO_DISABLED' }
-    $expand = $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $wasCollapsed = $expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed
     try {
-        try {
-            $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        } catch {
-            # Collapsed WPF ComboBox items are virtualized. Realize supplies
-            # their native item provider; WPF may briefly open the dropdown.
-            $item.GetCurrentPattern([System.Windows.Automation.VirtualizedItemPattern]::Pattern).Realize()
-            $item = Find-CaptureChoice $box $name
-            $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        }
-        for ($attempt=0; $attempt -lt 15; $attempt++) {
-            if ((Get-CaptureChoice $box) -ceq $name) { return }
-            Start-Sleep -Milliseconds 40
-        }
-        throw "CAPTURE_READBACK_FAILED: $name"
-    } finally {
-        if ($wasCollapsed -and $expand.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
-            $expand.Collapse()
-        }
+        # Native Legacy selection is scoped to this exact ComboBox/runtime ID;
+        # managed SelectionItem.Select can stall on collapsed WPF item objects.
+        [OdxLegacyReady]::CaptureSelect($script:OdxTargetHwnd.ToInt64(),$script:OdxTargetPid,
+            $box.Current.AutomationId,$box.GetRuntimeId(),$name)
+    } catch {
+        $failure = $_.Exception.Message
+        if ($failure -match 'GAME_CAPTURE_LOCKED') {throw 'CAPTURE_COMBO_DISABLED'}
+        if ($failure -match 'GAME_UI_LOADING|GAME_SOURCE_UNAVAILABLE') {throw 'CAPTURE_TEST_CHOICES_UNAVAILABLE'}
+        if ($failure -match 'GAME_SELECTION_CHANGED') {throw 'CAPTURE_SELECTION_CHANGED'}
+        if ($failure -match 'GAME_AMBIGUOUS_SOURCE') {throw 'CAPTURE_CHOICE_NOT_UNIQUE'}
+        throw
     }
+    for ($attempt=0; $attempt -lt 15; $attempt++) {
+        if ((Get-CaptureChoice $box) -ceq $name) { return }
+        Start-Sleep -Milliseconds 40
+    }
+    throw "CAPTURE_READBACK_FAILED: $name"
 }
 function Write-CaptureResult($result) {
     $result.hwnd = $script:OdxTargetHwnd.ToInt64()
@@ -1183,7 +1181,9 @@ def _player_join_script(room_code, player_id, player_name, action="inspect", con
                    action=action, hwnd=int(context[0]) if context else 0,
                    pid=int(context[1]) if context else 0)
     encoded = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
-    return r"""
+    from odx_uia import ready_action_preamble
+    preamble = ready_action_preamble() if action == "open" else ""
+    return preamble + r"""
 $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__JOIN_REQUEST__')) | ConvertFrom-Json
 $result = @{status='waiting';room_code='';player_id='';invoked=$false;code_set=$false;error='';dialog_hwnd=0}
 function Write-JoinResult {
@@ -1296,12 +1296,15 @@ try {
     elseif ($request.action -ceq 'open') {
         Set-JoinValue $identity $request.player_id
         Set-JoinValue $name $request.player_name
+        $actionLabel=[string]$join.Current.Name
         if ((Get-JoinLabel $join) -notin @('vào room','vào phòng','join room','join') -or
             -not $join.Current.IsEnabled) { throw 'JOIN_STATE_CHANGED' }
-        $invoke=$join.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $result.player_id=Get-JoinValue $identity
         $result.invoked=$true
-        $invoke.Invoke()
+        # Managed Invoke can block behind WPF's modal ShowDialog dispatcher.
+        # The checked native default action does not activate the owned window.
+        [OdxLegacyReady]::Invoke($script:OdxTargetHwnd.ToInt64(),$script:OdxTargetPid,
+            $join.Current.AutomationId,$actionLabel,$join.GetRuntimeId())
         $result.status='opened'
     }
 } catch {
@@ -3188,6 +3191,17 @@ def member_problem(member):
     return f"Trạng thái Odx: {state}" if state in {"failed", "error", "capture_failed", "not_done", "not done"} else ""
 
 
+def member_is_ready(member, host_id=None, index=0):
+    """Busy capture/save states override Ready without becoming member errors."""
+    if member_problem(member):
+        return False
+    state = str(member.get("state") or "").strip().casefold()
+    if state in {"starting", "recording", "saving", "stopping", "processing"}:
+        return False
+    is_host = (str(member.get("player_id")) == str(host_id)) or (index == 0 and not host_id)
+    return bool(is_host or member.get("ready"))
+
+
 def round_record_errors(record, task):
     """Read the documented snake_case native RoundRecord/RoundPlayer fields."""
     if (not isinstance(record, dict) or record.get("session_id") != task
@@ -3266,10 +3280,21 @@ def fetch_room_status(room_code, orchestrator_url=ORCHESTRATOR_URL, access_key=A
     except (OSError, TimeoutError) as e:
         return {"error": "NETWORK_ERROR", "message": str(e)}
 
+def effective_room_size(members, configured=4):
+    """The configured count is a minimum; every joined member still counts."""
+    try:
+        configured = max(1, int(configured))
+    except (TypeError, ValueError, OverflowError):
+        configured = 4
+    joined = len(members) if isinstance(members, (list, tuple)) else 0
+    return max(configured, joined)
+
+
 def format_member_table(room_code, host_id, members, max_expected=4):
+    max_expected = effective_room_size(members, max_expected)
     lines = []
     lines.append("=" * 72)
-    ready_cnt = sum(1 for idx, m in enumerate(members) if not member_problem(m) and (m.get("ready") or (str(m.get("player_id")) == str(host_id) or (idx == 0 and not host_id))))
+    ready_cnt = sum(1 for idx, m in enumerate(members) if member_is_ready(m, host_id, idx))
     total_cnt = len(members)
     lines.append(f"  [PHONG: {room_code}] TRANG THAI THANH VIEN REAL-TIME ({ready_cnt}/{max_expected} SAN SANG)")
     lines.append("-" * 72)
@@ -3284,10 +3309,8 @@ def format_member_table(room_code, host_id, members, max_expected=4):
             
             if member_problem(m):
                 st = "[!] LOI: " + member_problem(m)
-            elif is_h:
-                st = "[✓] SAN SANG (HOST TRUONG NHOM)"
-            elif m.get("ready"):
-                st = "[✓] SAN SANG (READY)"
+            elif member_is_ready(m, host_id, idx):
+                st = "[✓] SAN SANG (HOST TRUONG NHOM)" if is_h else "[✓] SAN SANG (READY)"
             else:
                 st = "[..] DANG CHO (CHUA SAN SANG)"
             
@@ -3305,15 +3328,16 @@ def format_member_table(room_code, host_id, members, max_expected=4):
     return "\n".join(lines)
 
 def format_hud_roster(room_code, host_id, members, expected=4):
+    expected = effective_room_size(members, expected)
     parts = []
-    ready_cnt = sum(1 for idx, m in enumerate(members) if not member_problem(m) and (m.get("ready") or (str(m.get("player_id")) == str(host_id) or (idx == 0 and not host_id))))
+    ready_cnt = sum(1 for idx, m in enumerate(members) if member_is_ready(m, host_id, idx))
     for idx, m in enumerate(members[:4]):
         pid = str(m.get("player_id", ""))
         name = str(m.get("name") or pid)
         is_h = (pid == str(host_id)) or (idx == 0 and not host_id)
         tag = "[H]" if is_h else ""
         problem = member_problem(m)
-        mark = "!" if problem else "✓" if (is_h or m.get("ready")) else ".."
+        mark = "!" if problem else "✓" if member_is_ready(m, host_id, idx) else ".."
         parts.append(f"{name}{tag}({mark})" + (f": {problem}" if problem else ""))
     
     joined = " | ".join(parts) if parts else "Dang ket noi..."
@@ -3360,14 +3384,12 @@ class RoomTracker:
         if last_success_at is None or time.monotonic() - last_success_at > 10:
             return False
         members = data.get("members", [])
+        expected = effective_room_size(members, expected)
         if len(members) < expected:
             return False
         host_id = data.get("host")
         for idx, m in enumerate(members):
-            is_h = (str(m.get("player_id")) == str(host_id)) or (idx == 0 and not host_id)
-            if member_problem(m):
-                return False
-            if not is_h and not m.get("ready"):
+            if not member_is_ready(m, host_id, idx):
                 return False
         return True
 
@@ -3401,6 +3423,7 @@ class RoomTracker:
                     self.last_success_at = time.monotonic()
                     host_id = data.get("host")
                     members = data.get("members", [])
+                    expected = effective_room_size(members, self.expected_players)
                     
                     sig = (f"{host_id}:" + ",".join(f"{m.get('player_id')}:{m.get('ready')}:{m.get('state')}:{member_problem(m)}" for m in members)
                            + ":" + json.dumps(data.get("_round_errors", []), sort_keys=True, ensure_ascii=False))
@@ -3411,9 +3434,9 @@ class RoomTracker:
                             self._write_console("\n" + format_member_table(self.room_code, host_id, members, self.expected_players) + "\n")
                             self.table_printed = True
                         else:
-                            ready_cnt = sum(1 for idx, m in enumerate(members) if not member_problem(m) and (m.get("ready") or (str(m.get("player_id")) == str(host_id) or (idx == 0 and not host_id))))
-                            m_sum = " | ".join(f"{m.get('name') or m.get('player_id')}:{'!' if member_problem(m) else '✓' if (m.get('ready') or str(m.get('player_id'))==str(host_id) or idx==0) else '..'}" for idx, m in enumerate(members[:4]))
-                            self._write_console(f"\r>> [REAL-TIME PHONG {self.room_code}] ({ready_cnt}/{self.expected_players} SAN SANG) [{m_sum}]  ")
+                            ready_cnt = sum(1 for idx, m in enumerate(members) if member_is_ready(m, host_id, idx))
+                            m_sum = " | ".join(f"{m.get('name') or m.get('player_id')}:{'!' if member_problem(m) else '✓' if member_is_ready(m, host_id, idx) else '..'}" for idx, m in enumerate(members[:4]))
+                            self._write_console(f"\r>> [REAL-TIME PHONG {self.room_code}] ({ready_cnt}/{expected} SAN SANG) [{m_sum}]  ")
 
                         if self.on_change_callback:
                             try:

@@ -147,6 +147,45 @@ class SettingsTransportTests(unittest.TestCase):
             self.assertTrue(self.client.acknowledge(revision, "PLAYER_1"))
             self.assertEqual(self.server.applied_players(revision, after=after), {"PLAYER_1"})
 
+    def test_all_three_room_peers_can_ack_when_configured_target_is_one(self):
+        revision = self.server.publish({"task_id": "task-01", "target_players": 1,
+                                        "start_request_id": "a" * 32})
+        peers = {f"PLAYER_{number}" for number in range(1, 4)}
+        clients = {}
+        for player in sorted(peers):
+            client = sync.PlayerSettingsClient("ABC123", "HOST_TEST", host_address=self.address,
+                                                timeout=.4)
+            clients[player] = client
+            self.assertEqual(client.fetch()["revision"], revision)
+        for player in ("PLAYER_1", "PLAYER_2"):
+            self.assertTrue(clients[player].acknowledge(revision, player))
+        self.assertEqual(peers - self.server.applied_players(revision), {"PLAYER_3"},
+                         "The configured count must not replace an actual room peer's ACK")
+        self.assertTrue(clients["PLAYER_3"].acknowledge(revision, "PLAYER_3"))
+        self.assertEqual(self.server.applied_players(revision), peers)
+
+    def test_adjusted_room_target_invalidates_all_old_peer_acknowledgements(self):
+        first = self.server.publish({"task_id": "task-01", "target_players": 1,
+                                     "start_request_id": "a" * 32})
+        clients = []
+        for number in range(1, 4):
+            player = f"PLAYER_{number}"
+            client = sync.PlayerSettingsClient("ABC123", "HOST_TEST", host_address=self.address,
+                                                timeout=.4)
+            self.assertEqual(client.fetch()["revision"], first)
+            self.assertTrue(client.acknowledge(first, player))
+            clients.append((player, client))
+        current = self.server.publish({"task_id": "task-01", "target_players": 4,
+                                       "start_request_id": "a" * 32})
+        self.assertGreater(current, first)
+        self.assertEqual(self.server.applied_players(first), set())
+        self.assertEqual(self.server.applied_players(current), set())
+        for player, client in clients:
+            self.assertFalse(client.acknowledge(first, player))
+            self.assertEqual(client.fetch()["revision"], current)
+            self.assertTrue(client.acknowledge(current, player))
+        self.assertEqual(self.server.applied_players(current), {"PLAYER_1", "PLAYER_2", "PLAYER_3"})
+
     def test_same_task_new_start_request_requires_new_revision_and_rejects_inflight_old_ack(self):
         previous = self.client.fetch()
         self.assertTrue(self.client.acknowledge(previous["revision"], "PLAYER_1"))

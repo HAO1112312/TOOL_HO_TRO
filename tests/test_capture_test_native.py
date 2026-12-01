@@ -1,4 +1,5 @@
 """Desktop-source UIA against an isolated WPF fixture, never the real Odx UI."""
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -170,6 +171,9 @@ class DesktopCaptureNativeTests(unittest.TestCase):
                 hwnd, pid = initial["hwnd"], initial["pid"]
 
                 def run_mode(enabled):
+                    foreground = ctypes.windll.user32.GetForegroundWindow()
+                    visible = bool(ctypes.windll.user32.IsWindowVisible(hwnd))
+                    minimized = bool(ctypes.windll.user32.IsIconic(hwnd))
                     if startup:
                         worker = backend.set_capture_test_mode(enabled, timeout=2 if expires else 8,
                                                                cancel_event=cancel_event, on_status=lambda *args: statuses.append(args))
@@ -178,6 +182,11 @@ class DesktopCaptureNativeTests(unittest.TestCase):
                     workers.append(worker)
                     worker.join(timeout=18)
                     self.assertFalse(worker.is_alive(), "Configuration worker must finish")
+                    if foreground != hwnd:
+                        self.assertNotEqual(ctypes.windll.user32.GetForegroundWindow(), hwnd,
+                                            "Background configuration must not activate its window")
+                    self.assertEqual(bool(ctypes.windll.user32.IsWindowVisible(hwnd)), visible)
+                    self.assertEqual(bool(ctypes.windll.user32.IsIconic(hwnd)), minimized)
                     return worker
 
                 def command(value):

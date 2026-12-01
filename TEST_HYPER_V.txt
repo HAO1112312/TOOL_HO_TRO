@@ -1,15 +1,15 @@
-TEST ĐỒNG BỘ HOST – PLAYER TRONG MÁY ẢO (v3.2.19)
+TEST ĐỒNG BỘ HOST – PLAYER TRONG MÁY ẢO (v3.2.20)
 
 Mục đích: quay desktop thật trên từng Windows để thử đồng bộ, F10, thời lượng,
 random, HUD, Ready, chọn -fix và chặn trùng task mà không cần mở game.
 Đây vẫn là bản quay thật do Odx thực hiện, không mô phỏng dữ liệu đầu ra.
 Các bước cài Python và chạy tool cũng áp dụng cho VM Windows trong VMware.
-Cần tool v3.2.19 và bộ Native Odx v0.5.1 trên mỗi Windows/VM.
+Cần tool v3.2.20 và bộ Native Odx v0.5.1 trên mỗi Windows/VM.
 Bản 0.5.1 dùng videos/pov.mp4 và metadata trong raw/; tool chờ thêm bộ
 episode/parquet/sensors cùng manifest lưu xong sau ALL OK rồi mới Ready.
 Odx 0.5.1 có thể nằm trong hai thư mục odx-capture-0.5.1-win-x64 lồng nhau;
 tool tự nhận đúng thư mục chứa bin và data. Gói cập nhật Tool không kèm Odx.
-Kiểm tra tiêu đề v3.2.19 trên Host và mọi VM sau khi mở lại. Bản đang mở
+Kiểm tra tiêu đề v3.2.20 trên Host và mọi VM sau khi mở lại. Bản đang mở
 không tự thay mã trong bộ nhớ chỉ vì các file đã được cập nhật trên đĩa.
 Thử F10 dừng sớm ở nhiều thời điểm, gồm giữ F10 rồi nhả: lệnh gửi ở keydown,
 không chờ nhả và không phát lệnh quay mới khi nhả phím sau khi round đã kết thúc.
@@ -44,7 +44,8 @@ trong AUDIT và bấm KIỂM ĐỊNH LẠI ngay trên Player, không cần kết
   [TEST đồng bộ: quay toàn màn hình, không cần game].
 - Tạo batch riêng, ví dụ TEST-SYNC; không dùng batch đang quay sản xuất.
 - Thử ngắn trước: Thời lượng 30s, Random ± 0s, Nghỉ 3s, Số máy 2.
-  Số máy tính cả Host: Host + 1 VM = 2; Host + 3 VM = 4.
+  Số máy ≥ là mức tối thiểu tính cả Host: Host + 1 VM = 2; Host + 3 VM = 4.
+  Nếu để 1 nhưng đã có 4 người vào, cả 4 vẫn phải Ready/ACK và HUD hiện 4/4.
 - Bấm Mở Odx Capture (Tạo Room). Tool chuẩn bị nguồn Màn hình chính và
   Không có (chỉ giữ dữ liệu thô) trước khi tạo phòng.
 - Nếu Odx khởi động chậm, chờ dòng ĐANG CHỜ ODX. Tool thử đọc lại nguồn quay
@@ -66,7 +67,7 @@ trong AUDIT và bấm KIỂM ĐỊNH LẠI ngay trên Player, không cần kết
 
 4. Thử quay
 - Player gửi kết quả kiểm định về Host; thiếu/FAIL ở bất kỳ Player nào thì
-  Host chưa ghi hoàn tất. Phải dùng cùng v3.2.19 trên mọi máy.
+  Host chưa ghi hoàn tất. Phải dùng cùng v3.2.20 trên mọi máy.
 - Phím trong bản TEST vẫn được so với key binding của capture; phím lạ
   trong video hiện rõ lỗi. Tool không tạo binding giả để cho qua kiểm định.
 
