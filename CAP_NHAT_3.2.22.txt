@@ -1,0 +1,17 @@
+ODX CAPTURE AUTO-PILOT v3.2.22 — 2026-12-01
+
+- Nhớ đường dẫn ghi/lưu riêng từng task từ log Odx trên chính máy đang chạy.
+  Kiểm định theo đường dẫn đó, kể cả khi khác nơi cài Odx.
+- Chấp nhận đường dẫn có dấu nháy, khoảng trắng và khác hoa thường thư mục
+  trên Windows; từ chối đường dẫn tương đối, task khác và folder cancelled.
+- Không dùng capture cũ cùng tên ở thư mục khác để thay thế bản đang thiếu.
+  Nếu không thấy cả thư mục task, báo ngắn đúng đường dẫn đang kiểm tra.
+- Vẫn chờ dữ liệu ghi xong, đủ file và ổn định. Kiểm tra lại trạng thái/
+  đường dẫn sau audit; round bị huỷ hoặc đổi đường dẫn không nhận PASS cũ.
+- ALL OK + kiểm định PASS thật và ACK Host vẫn là điều kiện tự Ready.
+  Ngoại lệ riêng phím 2 vẫn giữ; Native Odx v0.5.1 không thay đổi.
+
+Cập nhật cùng v3.2.22 trên Host và mọi Player, mở lại tool khi xong lượt.
+Không xoá capture, sửa dữ liệu hay đóng Odx trong lúc xử lý lỗi.
+Ảnh lỗi từ máy khác chưa có đường dẫn Captures thực để đối chiếu, nên
+chưa thể kết luận task đó có đủ file hoặc kiểm định PASS.

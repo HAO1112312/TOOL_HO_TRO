@@ -30,6 +30,26 @@ _RAW_KINDS = {
 }
 
 
+def native_capture_path(value, task_id):
+    """Accept only an absolute native log path for this exact task directory.
+
+    Windows directory names ignore case; protocol task IDs still keep their
+    original spelling. Do not search other installations for a same-named take.
+    """
+    if (not isinstance(value, str) or not isinstance(task_id, str) or
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id)):
+        return None
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        value = value[1:-1].strip()
+    if not value or "\x00" in value or not Path(value).is_absolute():
+        return None
+    path = os.path.normpath(value)
+    if os.path.normcase(os.path.basename(path)) != os.path.normcase(task_id):
+        return None
+    return path
+
+
 def capture_file(capture_dir, name):
     """Resolve old and 0.5.1 capture paths using native CaptureFolder rules.
 
@@ -423,6 +443,11 @@ def capture_duration_seconds(target):
 
 def _capture_snapshot(target):
     """All room artifacts must exist and stop changing before/through an audit."""
+    try:
+        if not Path(target).is_dir():
+            return (), ["không thấy thư mục task"]
+    except OSError as exc:
+        return (), [f"không đọc được thư mục task: {exc}"]
     signature, problems = [], []
     required = _required_capture_files(target)
     inventory, delivered_problems = _delivered_capture_files(target, required)
@@ -483,24 +508,44 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
         except Exception:
             pass
 
+    def logged_target():
+        path_for = getattr(follower, "capture_path_for", None)
+        logged = native_capture_path(path_for(task_id), task_id) if callable(path_for) else None
+        return logged or native_capture_path(getattr(follower, "last_kept_path", None), task_id)
+
+    def save_state():
+        result = getattr(follower, "last_round_result", None)
+        cancelled = bool(result and result[0] == task_id and
+                         str(result[1]).strip().casefold() == "cancelled")
+        saved = bool(result and result[0] == task_id and result[1] and not cancelled)
+        busy = (getattr(follower, "current_recording", None) == task_id or
+                getattr(follower, "last_armed", None) == task_id)
+        return saved, busy, cancelled
+
+    def pending_reason(saved, busy, cancelled, problems):
+        if cancelled:
+            return "Odx đã huỷ round; không xác nhận bản quay hoàn tất"
+        if not saved or busy:
+            return "chưa nhận xác nhận Odx lưu xong đúng task"
+        return "file chưa sẵn sàng: " + "; ".join(problems)
+
     while time.monotonic() < deadline:
         if not active():
             return CaptureAuditResult(False, target, cancelled=True)
         follower.check_new_lines()
-        kept = getattr(follower, "last_kept_path", None)
-        if kept and Path(kept).name == task_id and Path(kept).is_absolute():
-            target = str(Path(kept))
-        result = getattr(follower, "last_round_result", None)
-        saved = bool(result and result[0] == task_id and result[1])
-        busy = (getattr(follower, "current_recording", None) == task_id or
-                getattr(follower, "last_armed", None) == task_id)
+        # The recorder can use an output root different from its install. Keep
+        # the path from this task's own log, even after a later task's kept line.
+        logged = logged_target()
+        if logged is not None and logged != target:
+            target = logged
+            note(f"[AUDIT] Đường dẫn lưu [{task_id}] từ log Odx: {target}")
+        saved, busy, round_cancelled = save_state()
         snapshot, problems = _capture_snapshot(target)
         identity = (os.path.normcase(os.path.abspath(target)), snapshot)
         now = time.monotonic()
         if not saved or busy or problems:
             previous, stable_since = None, None
-            reason = ("chưa nhận xác nhận Odx lưu xong đúng task" if not saved or busy
-                      else "file chưa sẵn sàng: " + "; ".join(problems))
+            reason = pending_reason(saved, busy, round_cancelled, problems)
         elif identity != previous:
             previous, stable_since = identity, now
             reason = "đang chờ toàn bộ file ngừng thay đổi"
@@ -525,8 +570,20 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
                 details.append(str(exc))
             if not active():
                 return CaptureAuditResult(False, target, cancelled=True)
+            follower.check_new_lines()
+            logged = logged_target()
+            if logged is not None and logged != target:
+                target = logged
+                previous, stable_since = None, None
+                reason = "Odx cập nhật đường dẫn lưu; chờ dữ liệu ổn định tại thư mục mới"
+                note(f"[WAIT] [{task_id}] {reason}: {target}")
+                continue
+            saved, busy, round_cancelled = save_state()
             after, after_problems = _capture_snapshot(target)
-            if after != snapshot or after_problems:
+            if not saved or busy:
+                previous, stable_since = None, None
+                reason = pending_reason(saved, busy, round_cancelled, after_problems)
+            elif after != snapshot or after_problems:
                 previous, stable_since = None, None
                 reason = "file tiếp tục thay đổi trong lúc kiểm định; chờ ghi xong rồi kiểm tra lại"
             elif passed:

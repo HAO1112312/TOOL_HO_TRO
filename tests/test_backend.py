@@ -552,6 +552,44 @@ class LiveLogFollowerTests(unittest.TestCase):
         follower.parse_line("stop task-02 (user)")
         self.assertIsNone(follower.current_stopped_at, "Missing native time must not be invented")
 
+    def test_recorder_output_path_survives_another_tasks_kept_result(self):
+        follower = backend.LiveLogFollower(str(self.path))
+        actual = self.path.parent / "different output" / "task-01"
+        other = self.path.parent / "other" / "task-02"
+        follower.parse_line(f'recording task-01 into "{actual}"')
+        follower.parse_line(f"task-02 done: kept in {other}; ok")
+        self.assertEqual(Path(follower.capture_path_for("task-01")), actual)
+        self.assertEqual(Path(follower.capture_path_for("task-02")), other)
+        self.assertIsNone(follower.capture_path_for("missing-task"))
+
+    def test_kept_path_replaces_the_same_tasks_recording_directory(self):
+        follower = backend.LiveLogFollower(str(self.path))
+        before = self.path.parent / "recording" / "task-01"
+        final = self.path.parent / "final output" / "task-01"
+        follower.parse_line(f"recording task-01 into {before}")
+        follower.parse_line(f'task-01 done: kept in "{final}"; ok')
+        self.assertEqual(Path(follower.capture_path_for("task-01")), final)
+
+    def test_path_for_other_task_relative_and_cancelled_paths_are_not_accepted(self):
+        follower = backend.LiveLogFollower(str(self.path))
+        for path in ("relative/task-01", str(self.path.parent / "other-task"),
+                     str(self.path.parent / "task-01.cancelled-20261201-120000")):
+            with self.subTest(path=path):
+                follower.parse_line(f"recording task-01 into {path}")
+                self.assertIsNone(follower.capture_path_for("task-01"))
+
+    def test_capture_path_map_is_bounded_and_reset_discards_previous_paths(self):
+        follower = backend.LiveLogFollower(str(self.path))
+        for index in range(160):
+            task = f"task-{index}"
+            follower.parse_line(f"recording {task} into {self.path.parent / task}")
+        self.assertEqual(len(follower._capture_paths), 128)
+        self.assertIsNone(follower.capture_path_for("task-0"))
+        self.assertIsNotNone(follower.capture_path_for("task-159"))
+        follower.reset_to_end()
+        self.assertIsNone(follower.capture_path_for("task-159"))
+        self.assertEqual(follower._capture_paths, {})
+
     def test_native_cancelled_final_result_unlocks_cancel_flow_without_pass(self):
         follower = backend.LiveLogFollower(str(self.path))
         follower.current_recording = "task-01"

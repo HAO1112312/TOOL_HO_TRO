@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -286,6 +287,128 @@ class CaptureFinalizationTests(unittest.TestCase):
         self.follower.last_kept_path = None
         self.follower.last_round_result = (self.task, "all ok")
         self.assertTrue(self.wait().passed)
+
+    def test_quoted_kept_path_with_trailing_separator_is_normalized(self):
+        actual = self.populate(self.root / "saved elsewhere" / self.task)
+        self.follower.last_kept_path = '  "' + str(actual) + os.sep + '"  '
+        result = self.wait()
+        self.assertTrue(result.passed)
+        self.assertEqual(Path(result.target), actual)
+
+    @unittest.skipUnless(os.name == "nt", "Windows capture paths are case insensitive")
+    def test_kept_path_case_does_not_change_task_protocol_identity(self):
+        actual = self.populate(self.root / "saved elsewhere" / self.task.upper())
+        self.follower.last_kept_path = str(actual)
+        result = self.wait()
+        self.assertTrue(result.passed)
+        self.assertEqual(Path(result.target), actual)
+        self.assertEqual(self.follower.last_round_result[0], self.task)
+
+    def test_recording_path_api_is_used_without_a_kept_line(self):
+        actual = self.populate(self.root / "recording destination" / self.task)
+        self.follower.last_kept_path = None
+        self.follower.capture_path_for = mock.Mock(return_value=str(actual))
+        result = self.wait()
+        self.assertTrue(result.passed)
+        self.assertEqual(Path(result.target), actual)
+        self.assertEqual(Path(self.validator.call_args.args[0]), actual)
+        self.follower.capture_path_for.assert_called_with(self.task)
+
+    def test_invalid_native_paths_cannot_select_another_capture(self):
+        other = self.populate(self.root / "other-task")
+        for path in (str(other), self.task, str(Path("relative") / self.task),
+                     str(self.target) + "\x00", '"' + str(self.target)):
+            with self.subTest(path=path):
+                self.assertIsNone(validation.native_capture_path(path, self.task))
+
+    def test_invalid_recording_api_path_does_not_authorize_another_target(self):
+        other = self.populate(self.root / "unrelated-task")
+        self.follower.capture_path_for = mock.Mock(return_value=str(other))
+        result = self.wait(timeout=3)
+        self.assertFalse(result.passed)
+        self.validator.assert_not_called()
+        self.assertEqual(Path(result.target), self.target)
+
+    def test_event_bound_missing_target_never_falls_back_to_existing_default(self):
+        self.populate()
+        actual = self.root / "actual output" / self.task
+        self.follower.capture_path_for = mock.Mock(return_value=str(actual))
+        result = self.wait(timeout=3)
+        self.assertFalse(result.passed)
+        self.validator.assert_not_called()
+        self.assertEqual(Path(result.target), actual)
+        self.assertIn("không thấy thư mục task", result.error)
+
+    def test_recording_path_cannot_replace_missing_terminal_save_proof(self):
+        actual = self.populate(self.root / "actual output" / self.task)
+        self.follower.capture_path_for = mock.Mock(return_value=str(actual))
+        self.follower.last_round_result = None
+        result = self.wait(timeout=3)
+        self.assertFalse(result.passed)
+        self.validator.assert_not_called()
+        self.assertEqual(Path(result.target), actual)
+
+    def test_late_recording_path_restarts_stability_wait(self):
+        self.populate()
+        actual = self.populate(self.root / "actual output" / self.task)
+        current_path = [None]
+        self.follower.capture_path_for = lambda task: current_path[0]
+        self.clock.later(0.8, lambda: current_path.__setitem__(0, str(actual)))
+        result = self.wait()
+        self.assertTrue(result.passed)
+        self.validator.assert_called_once()
+        self.assertEqual(Path(result.target), actual)
+        self.assertGreaterEqual(self.audit_times[0], 1.8)
+
+    def test_missing_task_directory_reports_one_concise_reason(self):
+        result = self.wait(timeout=3)
+        self.assertFalse(result.passed)
+        self.validator.assert_not_called()
+        self.assertIn("không thấy thư mục task", result.error)
+        self.assertIn(str(self.target), result.error)
+        self.assertNotIn("video.mp4", result.error)
+        self.assertNotIn("WinError", result.error)
+
+    def test_cancelled_native_round_never_audits_complete_default_files(self):
+        self.populate()
+        self.follower.last_round_result = (self.task, "cancelled")
+        result = self.wait(timeout=3)
+        self.assertFalse(result.passed)
+        self.validator.assert_not_called()
+        self.assertIn("huỷ", result.error)
+
+    def test_native_cancellation_during_successful_audit_never_returns_pass(self):
+        self.populate()
+
+        def native_cancel_during_audit(*args, **kwargs):
+            self.follower.last_round_result = (self.task, "cancelled")
+            return True
+
+        self.audit_effect = native_cancel_during_audit
+        result = self.wait(timeout=3)
+        self.assertFalse(result.passed)
+        self.validator.assert_called_once()
+        self.assertIn("huỷ", result.error)
+
+    def test_native_path_change_during_successful_audit_rechecks_actual_destination(self):
+        self.populate()
+        actual = self.populate(self.root / "actual output" / self.task)
+        current_path = [None]
+        self.follower.capture_path_for = lambda task: current_path[0]
+
+        def change_path_during_first_audit(*args, **kwargs):
+            if self.validator.call_count == 1:
+                current_path[0] = str(actual)
+            return True
+
+        self.audit_effect = change_path_during_first_audit
+        result = self.wait()
+        self.assertTrue(result.passed)
+        self.assertEqual(self.validator.call_count, 2)
+        self.assertEqual(Path(self.validator.call_args_list[0].args[0]), self.target)
+        self.assertEqual(Path(self.validator.call_args_list[1].args[0]), actual)
+        self.assertEqual(Path(result.target), actual)
+        self.assertGreaterEqual(self.audit_times[1] - self.audit_times[0], 1)
 
     def test_temporary_validator_lock_is_retried_without_file_changes(self):
         self.populate()

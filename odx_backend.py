@@ -2945,6 +2945,7 @@ class LiveLogFollower:
         self.last_round_result = None
         self.last_all_ok = None
         self.last_kept_path = None
+        self._capture_paths = {}
         self.round_results = {}
         self._round_records = {}
         self._round_file_signatures = {}
@@ -3033,9 +3034,20 @@ class LiveLogFollower:
         if m_armed:
             self.last_armed = m_armed.group(1).strip()
 
-        m_rec = re.search(r"recording (.*?) into", line)
+        m_rec = re.search(r"recording (.*?) into\s+(.+)", line)
         if m_rec:
             self.current_recording = m_rec.group(1).strip()
+            task = self.current_recording
+            self.round_results.pop(task, None)
+            self._round_records.pop(task, None)
+            if self.last_round_result and self.last_round_result[0] == task:
+                self.last_round_result = None
+            if self.last_all_ok == task:
+                self.last_all_ok = None
+            # Keep only a signature actually observed earlier, never stat a
+            # baseline now: a slow VM may already have written the fresh final
+            # file before delivering this recording log. Changed data reloads.
+            self._remember_capture_path(task, m_rec.group(2), preserve_signature=True)
             self.current_stopped = None
             self.current_stopped_at = None
 
@@ -3054,6 +3066,7 @@ class LiveLogFollower:
         if m_kept:
             self.last_round_result = (m_kept.group(1).strip(), "ok")
             self.last_kept_path = m_kept.group(2).strip()
+            self._remember_capture_path(m_kept.group(1).strip(), self.last_kept_path)
 
         m_cancelled = re.search(r"([a-zA-Z0-9_-]+): round cancelled, recording kept locally only \((.*)\)", line)
         if m_cancelled:
@@ -3087,15 +3100,34 @@ class LiveLogFollower:
             elif self.last_all_ok == t_name:
                 self.last_all_ok = None
 
+    def _remember_capture_path(self, task, value, preserve_signature=False):
+        from odx_validation import native_capture_path
+        path = native_capture_path(value, task)
+        if path is None:
+            return
+        if self._capture_paths.get(task) != path:
+            # A record read from the guessed install root cannot authorize a
+            # different output directory once the recorder identifies it.
+            self._round_records.pop(task, None)
+            key = os.path.normcase(os.path.abspath(os.path.join(path, "raw", "round.json")))
+            if not preserve_signature:
+                self._round_file_signatures.pop(key, None)
+        self._capture_paths[task] = path
+        if len(self._capture_paths) > 128:
+            self._capture_paths.pop(next(iter(self._capture_paths)))
+
+    def capture_path_for(self, task):
+        """Return a task-bound recorder/kept path, never another take's path."""
+        from odx_validation import native_capture_path
+        with self._read_lock:
+            return self._capture_paths.get(task) or native_capture_path(self.last_kept_path, task)
+
     def _refresh_round_record(self, task):
         """Read only the exact task's native result, which arrives after its log."""
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(task or "")):
             return
-        roots = [os.path.join(ODX_ROOT, "data", "captures", task)]
-        kept = self.last_kept_path
-        if (isinstance(kept, str) and os.path.isabs(kept)
-                and os.path.basename(os.path.normpath(kept)) == task):
-            roots.insert(0, kept)
+        logged = self.capture_path_for(task)
+        roots = [logged or os.path.join(ODX_ROOT, "data", "captures", task)]
         seen = set()
         for root in roots:
             path = os.path.join(root, "raw", "round.json")

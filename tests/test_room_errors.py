@@ -72,6 +72,68 @@ class RoomErrorsTests(unittest.TestCase):
         self.assertEqual(self.follower.get_round_outcome("round-01")[0], "all_ok")
         self.assertEqual(self.follower.get_round_errors("round-01"), [])
 
+    def test_round_errors_follow_the_recorders_output_not_installation_root(self):
+        self.write_record(self.round_record(verdict="ok", problems=[], error=None))
+        actual = self.root / "external output" / "round-01"
+        self.follower.parse_line(f'recording round-01 into "{actual}"')
+        (actual / "raw").mkdir(parents=True)
+        (actual / "raw" / "round.json").write_text(json.dumps(self.round_record()), encoding="utf-8")
+        state, detail = self.follower.get_round_outcome("round-01")
+        self.assertEqual(state, "failed")
+        self.assertIn("qhao", detail)
+        self.assertIn("readback", detail)
+
+    def test_missing_logged_directory_cannot_use_an_old_same_named_round_record(self):
+        self.write_record(self.round_record(verdict="ok", problems=[], error=None))
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "all_ok")
+        missing = self.root / "missing output" / "round-01"
+        self.follower.parse_line(f"recording round-01 into {missing}")
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "pending")
+
+    def test_return_to_a_logged_path_reloads_its_previously_cached_record(self):
+        path = self.write_record(self.round_record())
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "failed")
+        missing = self.root / "missing output" / "round-01"
+        self.follower.parse_line(f"recording round-01 into {missing}")
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "pending")
+        self.follower.parse_line(f"round-01 done: kept in {path.parent.parent}; ok")
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "failed")
+
+    def test_a_new_recording_cannot_reuse_previous_same_tasks_all_ok(self):
+        path = self.write_record(self.round_record(verdict="ok", problems=[], error=None))
+        self.follower.parse_line("round round-01: all ok")
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "all_ok")
+        self.follower.parse_line(f"recording round-01 into {path.parent.parent}")
+        self.follower.parse_line("stop round-01 (round_end)")
+        self.assertIsNone(self.follower.last_round_result)
+        self.assertIsNone(self.follower.last_all_ok)
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "pending")
+        # A newly written native record can still deliver the real outcome.
+        path.write_text(json.dumps(self.round_record()), encoding="utf-8")
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "failed")
+
+    def test_delayed_first_recording_log_does_not_hide_fresh_final_round_record(self):
+        actual = self.root / "external output" / "round-01"
+        (actual / "raw").mkdir(parents=True)
+        (actual / "raw" / "round.json").write_text(json.dumps(self.round_record()), encoding="utf-8")
+        # VM scheduling can deliver the first recording and stop log together
+        # after round.json is already finalized. It is not a reused task.
+        self.follower.parse_line(f"recording round-01 into {actual}")
+        self.follower.parse_line("stop round-01 (round_end)")
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "failed")
+        self.assertIn("readback", self.follower.get_round_outcome("round-01")[1])
+
+    def test_delayed_repeated_recording_log_still_loads_changed_final_record(self):
+        path = self.write_record(self.round_record(verdict="ok", problems=[], error=None))
+        self.follower.parse_line("round round-01: all ok")
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "all_ok")
+        path.write_text(json.dumps(self.round_record()), encoding="utf-8")
+        self.follower.parse_line(f"recording round-01 into {path.parent.parent}")
+        self.follower.parse_line("stop round-01 (round_end)")
+        self.follower.parse_line(f"round-01 done: kept in {path.parent.parent}; ok")
+        self.assertEqual(self.follower.get_round_outcome("round-01")[0], "failed")
+        self.assertIn("readback", self.follower.get_round_outcome("round-01")[1])
+
     def test_record_failure_overrides_earlier_all_ok_and_degraded_also_blocks(self):
         self.follower.parse_line("round round-01: all ok")
         self.write_record(self.round_record(verdict="degraded"))
