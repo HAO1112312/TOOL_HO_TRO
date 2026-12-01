@@ -101,6 +101,54 @@ class InputIntegrityTests(unittest.TestCase):
         self.frames("w", "Forward")
         self.reject("frames.csv", "w")
 
+    def test_literal_key_two_is_allowed_raw_and_delivered_without_adding_a_binding(self):
+        self.video_scope(grids=(200,))
+        self.raw((180, "key_down", "2", 0, 0), (190, "key_up", "2", 0, 0))
+        self.frames("W|2", "Forward")
+        before = {path.relative_to(self.capture): path.read_bytes()
+                  for path in self.capture.rglob("*") if path.is_file()}
+        self.assertEqual(self.inspect(), (True, ""))
+        self.assertTrue(self.audit_with_native_success()[0])
+        self.assertNotIn("2", json.loads((self.capture / "key_bindings.json").read_text())["bindings"])
+        self.assertEqual(before, {path.relative_to(self.capture): path.read_bytes()
+                                  for path in self.capture.rglob("*") if path.is_file()})
+
+    def test_key_two_missing_video_scope_or_held_at_start_is_not_an_unbound_key_error(self):
+        for scoped in (False, True):
+            with self.subTest(scoped=scoped):
+                if scoped:
+                    self.video_scope()
+                self.raw((10, "key_down", "2", 0, 0), (150, "key_up", "2", 0, 0))
+                self.assertEqual(self.inspect(), (True, ""))
+
+    def test_key_two_cannot_mask_another_unbound_key_in_raw_or_delivered_data(self):
+        self.video_scope()
+        self.raw((110, "key_down", "2", 0, 0), (120, "key_down", "UNBOUND_KEY", 0, 0))
+        self.reject("input_events.csv", "UNBOUND_KEY")
+        self.raw((110, "key_down", "2", 0, 0))
+        self.frames("W|2|UNBOUND_KEY", "Forward")
+        self.reject("frames.csv", "UNBOUND_KEY")
+
+    def test_other_digits_and_aliases_do_not_receive_the_literal_two_exception(self):
+        self.video_scope()
+        for key in ("1", "3", "Num2", "Numpad2", "D2", "VK_32", "2x2", " 2 "):
+            with self.subTest(key=key):
+                self.raw((110, "key_down", key, 0, 0))
+                self.reject("input_events.csv", key)
+
+    def test_key_two_does_not_bypass_bad_bindings_mouse_or_native_errors(self):
+        self.raw((110, "key_down", "2", 0, 0))
+        self.bindings(W="")
+        self.reject("key_bindings.json")
+        self.bindings(W="Forward")
+        self.raw((110, "key_down", "2", 0, 0), (120, "button_down", "XButton1", 0, 0))
+        self.reject("XButton1")
+        self.raw((110, "key_down", "2", 0, 0))
+        result = subprocess.CompletedProcess([], 1, json.dumps({str(self.capture): [
+            dict(rule="input.keys_without_actions", severity="error", message="invalid action")]}), "")
+        with patch.object(validation.subprocess, "run", return_value=result), contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(validation.validate_and_inspect_capture(self.capture, odx_root=self.root))
+
     def test_unbound_raw_keyboard_key_reports_file_key_and_row(self):
         self.raw((10, "key_down", "UNBOUND_KEY", 0, 0))
         problems = self.reject("input_events.csv", "UNBOUND_KEY")

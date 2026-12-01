@@ -115,6 +115,18 @@ class Native051ValidationTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("input.mouse_delta", output)
 
+    def test_actual_native_pass_and_allowed_raw_two_need_no_binding_repair(self):
+        self.assertNotIn("2", json.loads((self.raw / "key_bindings.json").read_text())["bindings"])
+        (self.raw / "input_events.csv").write_text(
+            "t_qpc_ms,kind,value,dx,dy\n1000,key_down,2,0,0\n1050,key_up,2,0,0\n", encoding="utf-8")
+        self.write_manifest()
+        before = {path.relative_to(self.target): path.read_bytes()
+                  for path in self.target.rglob("*") if path.is_file()}
+        self.assertEqual(self.native_issues(), (0, []))
+        self.assertTrue(self.tool_audit()[0])
+        self.assertEqual(before, {path.relative_to(self.target): path.read_bytes()
+                                  for path in self.target.rglob("*") if path.is_file()})
+
     def test_actual_native_pass_cannot_bypass_missing_final_manifest(self):
         (self.raw / "manifest.json").unlink()
         self.assertEqual(self.native_issues(), (0, []))

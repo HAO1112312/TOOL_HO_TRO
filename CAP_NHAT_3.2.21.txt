@@ -1,0 +1,12 @@
+ODX CAPTURE AUTO-PILOT v3.2.21 — 2026-12-01
+
+- Theo yêu cầu, chấp nhận riêng phím số 2 trong kiểm tra key binding của tool.
+  Không báo FAIL chỉ vì phím 2 không có trong key_bindings.json, dù xuất hiện
+  trong raw/input_events.csv hoặc input_keys của frames.csv.
+- Các phím khác, nút chuột, cấu trúc dữ liệu và kết quả kiểm định Native vẫn
+  được kiểm tra. Ngoại lệ này không biến lỗi Native hoặc binding hỏng thành PASS.
+- Chỉ đổi logic kiểm định: không thêm binding giả, sửa input, video hay manifest.
+  Native Odx vẫn là v0.5.1. Phần đếm Ready và thao tác nền của v3.2.20 được giữ.
+
+Cập nhật cùng v3.2.21 trên Host và mọi Player rồi mở lại tool khi đã xong lượt
+đang làm. Player còn dùng bản cũ vẫn có thể báo lỗi phím 2 và giữ Host chờ audit.

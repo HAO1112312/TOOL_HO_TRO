@@ -17,6 +17,8 @@ REQUIRED_FILES = (
     "session.json", "key_bindings.json", "raw/input_events.csv",
 )
 DELIVERED_FILES = ("episode.json", "frames.parquet", "sensors.json")
+# User-approved literal key exception; this never edits native key bindings.
+_ALLOWED_UNBOUND_KEYS = frozenset({"2"})
 _BUTTONS = {
     "left", "mouseleft", "leftbutton", "lbutton", "right", "mouseright",
     "rightbutton", "rbutton", "middle", "mousemiddle", "middlebutton", "mbutton",
@@ -231,7 +233,8 @@ def inspect_input_data(target_path):
     def inspect_keyboard(name, source, row):
         if not name.strip():
             report(f"{source} row {row}: empty keyboard key")
-        elif keyboard_bindings is not None and _keyboard_name(name) not in keyboard_bindings:
+        elif (keyboard_bindings is not None and _keyboard_name(name) not in keyboard_bindings
+              and _keyboard_name(name) not in _ALLOWED_UNBOUND_KEYS):
             report(f"{source} row {row}: keyboard key {name[:128]!r} is not in key_bindings.json")
 
     window, window_error = _input_video_window(target)
@@ -250,7 +253,8 @@ def inspect_input_data(target_path):
             if kind not in _RAW_KINDS:
                 raise ValueError(f"unknown input kind {kind!r} at row {number}")
             if kind in {"key_down", "key_up"}:
-                if keyboard_bindings is None or _keyboard_name(value) in keyboard_bindings:
+                if (keyboard_bindings is None or _keyboard_name(value) in keyboard_bindings
+                        or _keyboard_name(value) in _ALLOWED_UNBOUND_KEYS):
                     continue
                 if window is None:
                     inspect_keyboard(value, "raw/input_events.csv", number)
