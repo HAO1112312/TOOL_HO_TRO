@@ -2908,7 +2908,9 @@ class OdxAutoPilotGUI:
             is_pass, error = audit.passed, audit.error or None
             duration_seconds = getattr(audit, "duration_seconds", None)
             deadline = time.monotonic() + 120
-            while self.is_running and token == self._transition_token and time.monotonic() < deadline:
+            # A local FAIL is already final for this attempt. Report it now;
+            # waiting for room ALL OK cannot make the failed files pass.
+            while is_pass and self.is_running and token == self._transition_token and time.monotonic() < deadline:
                 self.follower.check_new_lines()
                 result = self.follower.last_round_result
                 outcome = getattr(self.follower, "get_round_outcome", None)

@@ -53,6 +53,39 @@ class ValidationTests(unittest.TestCase):
             (self.capture / name).write_text("{}" if name.endswith(".json") else "PAR1fixturePAR1", encoding="utf-8")
         self.write_native_manifest()
 
+    def test_default_native_budget_is_ten_seconds_including_prior_python_checks(self):
+        clock = [100.0]
+        native = subprocess.CompletedProcess([], 0, json.dumps({str(self.capture): []}), "")
+
+        def inspect(*args):
+            clock[0] += 3
+            return True, []
+
+        with mock.patch.object(validation.time, "monotonic", side_effect=lambda: clock[0]), \
+             mock.patch.object(validation, "inspect_input_data", side_effect=inspect), \
+             mock.patch.object(validation.subprocess, "run", return_value=native) as run, \
+             contextlib.redirect_stdout(io.StringIO()):
+            passed = validation.validate_and_inspect_capture(self.capture, odx_root=self.root)
+        self.assertTrue(passed)
+        self.assertEqual(run.call_args.kwargs["timeout"], 7)
+
+    def test_exhausted_python_checks_budget_cannot_launch_native_or_return_pass(self):
+        clock = [100.0]
+
+        def inspect(*args):
+            clock[0] += 11
+            return True, []
+
+        output = io.StringIO()
+        with mock.patch.object(validation.time, "monotonic", side_effect=lambda: clock[0]), \
+             mock.patch.object(validation, "inspect_input_data", side_effect=inspect), \
+             mock.patch.object(validation.subprocess, "run") as run, \
+             contextlib.redirect_stdout(output):
+            passed = validation.validate_and_inspect_capture(self.capture, odx_root=self.root)
+        self.assertFalse(passed)
+        run.assert_not_called()
+        self.assertIn("Het 10s", output.getvalue())
+
     def write_native_manifest(self):
         manifest = self.capture / "raw" / "manifest.json"
         entries = [{"path": path.relative_to(self.capture).as_posix(), "bytes": path.stat().st_size,

@@ -1,0 +1,12 @@
+ODX CAPTURE AUTO-PILOT v3.2.23 — 2026-12-02
+
+- Giảm thời gian kiểm định/thử lại khi dữ liệu đã ổn định xuống khoảng 10 giây.
+  Validator Native dùng phần thời gian còn lại sau các kiểm tra của tool.
+- Host báo lỗi cục bộ ngay sau kiểm định FAIL, bỏ chờ ALL OK thêm 120 giây.
+- Chờ Odx ghi đủ file vẫn tối đa 90 giây để tránh báo nhầm trên máy chậm/VM.
+  Khi file/đường dẫn còn đổi, tool chờ ổn định và đặt lại ngân sách kiểm định.
+- PASS, ALL OK, báo cáo Player và xác nhận Host vẫn là điều kiện hoàn tất/Ready.
+  Không bỏ kiểm tra, sửa dữ liệu quay hoặc đóng Odx khi lỗi/thử lại.
+
+Cập nhật cùng v3.2.23 trên Host và mọi Player; mở lại tool sau khi xong lượt.
+Native Odx vẫn là v0.5.1; Online cập nhật mã tool và giữ dữ liệu/cấu hình.

@@ -349,8 +349,9 @@ def _native_report(stdout, target_path):
 
 
 def validate_and_inspect_capture(target_path, is_room_mode=True, odx_root=None, on_message=None,
-                                 native_timeout=60):
+                                 native_timeout=10):
     """Audit without repair; return True only for a verified successful audit."""
+    native_deadline = time.monotonic() + max(0, native_timeout)
     def emit(message):
         for line in str(message).splitlines() or [""]:
             try:
@@ -396,9 +397,12 @@ def validate_and_inspect_capture(target_path, is_room_mode=True, odx_root=None, 
         binary = Path(odx_root) / "bin" / "odx.exe"
         if not binary.is_file():
             raise FileNotFoundError(f"Khong tim thay validator: {binary}")
+        remaining = native_deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Het {native_timeout:g}s kiem dinh; chua xac nhan PASS.")
         result = subprocess.run(
             [str(binary), "validate", str(target), "--json"], capture_output=True,
-            text=True, encoding="utf-8-sig", errors="strict", timeout=native_timeout,
+            text=True, encoding="utf-8-sig", errors="strict", timeout=remaining,
         )
         issues = _native_report(result.stdout, str(target))
         errors = sum(issue["severity"] == "error" for issue in issues)
@@ -478,12 +482,14 @@ def _capture_snapshot(target):
 
 def validate_finalized_capture(task_id, follower, *, odx_root=None, should_continue=None,
                                on_message=None, timeout=90, settle_seconds=1.0,
-                               retry_seconds=2.0):
+                               retry_seconds=2.0, audit_seconds=10):
     """Wait for Odx's local save and stable artifacts; retry read-only audits.
 
     A stop event or the existence of events.jsonl alone is not a saved capture.
     Slow VM disks and temporarily locked files remain pending within this budget;
     neither a native ALL OK nor a timeout can substitute for a successful audit.
+    Once files are stable, failed audits retry for at most audit_seconds. Changes
+    restart that shorter budget; waiting for native save still uses timeout.
     """
     if odx_root is None:
         from odx_runtime import resolve_odx_root
@@ -494,6 +500,7 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
     deadline = time.monotonic() + max(0, timeout)
     previous, stable_since = None, None
     attempts, retry_at, last_notice = 0, 0, float("-inf")
+    audit_deadline, audit_exhausted = None, False
     reason = "chưa nhận xác nhận Odx lưu xong đúng task"
 
     def active():
@@ -545,13 +552,24 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
         now = time.monotonic()
         if not saved or busy or problems:
             previous, stable_since = None, None
+            audit_deadline, attempts, retry_at = None, 0, 0
             reason = pending_reason(saved, busy, round_cancelled, problems)
         elif identity != previous:
             previous, stable_since = identity, now
+            audit_deadline, attempts, retry_at = None, 0, 0
             reason = "đang chờ toàn bộ file ngừng thay đổi"
+        elif audit_deadline is not None and now >= audit_deadline:
+            audit_exhausted = True
+            break
         elif now - stable_since >= settle_seconds and now >= retry_at:
             if not active():
                 return CaptureAuditResult(False, target, cancelled=True)
+            if audit_deadline is None:
+                audit_deadline = min(deadline, time.monotonic() + max(0, audit_seconds))
+            remaining = audit_deadline - time.monotonic()
+            if remaining <= 0:
+                audit_exhausted = True
+                break
             attempts += 1
             details = []
 
@@ -564,7 +582,7 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
             try:
                 passed = validate_and_inspect_capture(
                     target, is_room_mode=True, odx_root=odx_root, on_message=audit_message,
-                    native_timeout=max(0.01, min(60, deadline - time.monotonic())))
+                    native_timeout=remaining)
             except Exception as exc:
                 passed = False
                 details.append(str(exc))
@@ -575,6 +593,7 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
             if logged is not None and logged != target:
                 target = logged
                 previous, stable_since = None, None
+                audit_deadline, attempts, retry_at = None, 0, 0
                 reason = "Odx cập nhật đường dẫn lưu; chờ dữ liệu ổn định tại thư mục mới"
                 note(f"[WAIT] [{task_id}] {reason}: {target}")
                 continue
@@ -582,9 +601,11 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
             after, after_problems = _capture_snapshot(target)
             if not saved or busy:
                 previous, stable_since = None, None
+                audit_deadline, attempts, retry_at = None, 0, 0
                 reason = pending_reason(saved, busy, round_cancelled, after_problems)
             elif after != snapshot or after_problems:
                 previous, stable_since = None, None
+                audit_deadline, attempts, retry_at = None, 0, 0
                 reason = "file tiếp tục thay đổi trong lúc kiểm định; chờ ghi xong rồi kiểm tra lại"
             elif passed:
                 return CaptureAuditResult(True, target, duration_seconds=capture_duration_seconds(target))
@@ -598,7 +619,9 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
         time.sleep(min(0.2, max(0, deadline - time.monotonic())))
     if not active():
         return CaptureAuditResult(False, target, cancelled=True)
-    error = f"Hết {timeout:g}s chờ lưu/kiểm định: {reason}. Thư mục: {target}"
+    limit = (f"Hết {audit_seconds:g}s kiểm định dữ liệu ổn định" if audit_exhausted
+             else f"Hết {timeout:g}s chờ lưu/kiểm định")
+    error = f"{limit}: {reason}. Thư mục: {target}"
     note(f"[FAIL] [{task_id}] {error}")
     return CaptureAuditResult(False, target, error)
 

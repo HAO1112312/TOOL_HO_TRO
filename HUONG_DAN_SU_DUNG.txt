@@ -1,9 +1,13 @@
 ========================================================================
-     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.22)
+     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.23)
              GIAO DIỆN HIỆN ĐẠI (STUDIO UX/UI) & BACKEND ĐỒNG BỘ
 ========================================================================
 
 ⭐ BƯỚC 1: CÀI ĐẶT
+- Dữ liệu đã đủ và ổn định: giới hạn kiểm định/thử lại lỗi khoảng 10 giây.
+  Host báo FAIL ngay khi kết thúc kiểm định cục bộ, không chờ ALL OK thêm.
+  Chờ Odx ghi đủ file vẫn tối đa 90 giây để hỗ trợ máy chậm/VM.
+  File hoặc đường dẫn còn đổi sẽ chờ ổn định rồi bắt đầu kiểm định lại.
 - Thư mục kiểm định lấy từ đường dẫn ghi/lưu đúng task trong log Odx của
   từng máy. Không tìm bản cũ cùng tên để thay thế thư mục đang thiếu.
   Nếu không thấy thư mục, xem đường dẫn được báo và đối chiếu Captures
@@ -31,7 +35,7 @@
   Thiếu bằng chứng thời gian cho phím lạ thì chưa PASS, chờ hoặc kiểm định lại.
 - Host cần PASS cục bộ + Odx ALL OK + PASS kiểm định của mọi Player trước khi
   ghi hoàn tất/tăng task. Player gửi kết quả về Host trước khi tự Ready.
-  Cập nhật cùng v3.2.22 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
+  Cập nhật cùng v3.2.23 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
 - Chưa thêm tiêu chí cho nhãn Input data validity của bên duyệt; tạm để lại
   theo yêu cầu. Các kiểm định sẵn có vẫn hoạt động.
 
@@ -62,7 +66,7 @@
 - F10 dùng nhận diện native đã chuẩn bị, xác minh lại trực tiếp cửa sổ và
   nút Kết thúc đúng Host/room/task trước khi gọi. Không chờ API trên đường
   phát lệnh; xác nhận kết thúc/lưu/kiểm định vẫn theo Odx và server.
-- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.22. Thay file trên
+- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.23. Thay file trên
   đĩa không thay phiên Python đang chạy; bản đang mở vẫn dùng mã lúc khởi động.
 - HUD và đồng hồ Host/Player dùng chung cách hiển thị phần mười giây.
   Player dùng cùng mẫu thời gian cho HUD và giao diện, kể cả khi VM cập nhật chậm.
@@ -169,7 +173,7 @@
 ------------------------------------------------------------------------
 ⭐ ĐỒNG BỘ CẤU HÌNH HOST–PLAYER
 ------------------------------------------------------------------------
-- Cập nhật cùng bản 3.2.22 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
+- Cập nhật cùng bản 3.2.23 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
 - Host là nguồn chung cho mã task, thời lượng đã random, quy tắc random, số máy,
   thời gian nghỉ, tiến trình round, game, ghi âm và các lựa chọn hiển thị HUD.
   Mốc nhắc đổi hành động được chọn một lần cho mỗi yêu cầu bắt đầu, không random

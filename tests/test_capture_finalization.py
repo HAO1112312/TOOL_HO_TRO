@@ -474,6 +474,58 @@ class CaptureFinalizationTests(unittest.TestCase):
         self.assertTrue(result.error)
         self.assertIn(str(self.target), "\n".join(self.messages))
 
+    def test_stable_failure_stops_after_ten_second_audit_budget_not_ninety(self):
+        self.populate()
+        self.audit_effect = lambda *args, **kwargs: False
+        result = self.wait(timeout=90)
+        self.assertFalse(result.passed)
+        self.assertIn("Hết 10s kiểm định dữ liệu ổn định", result.error)
+        self.assertGreaterEqual(self.clock.monotonic() - self.audit_times[0], 10)
+        self.assertLess(self.clock.monotonic() - self.audit_times[0], 10.4)
+        budgets = [call.kwargs["native_timeout"] for call in self.validator.call_args_list]
+        self.assertTrue(all(0 < value <= 10 for value in budgets))
+        self.assertEqual(budgets, sorted(budgets, reverse=True))
+
+    def test_native_timeout_cannot_exceed_shorter_outer_wait(self):
+        self.populate()
+        self.audit_effect = lambda *args, **kwargs: False
+        result = self.wait(timeout=4)
+        self.assertFalse(result.passed)
+        for at, call in zip(self.audit_times, self.validator.call_args_list):
+            self.assertLessEqual(call.kwargs["native_timeout"], 4 - at + 1e-8)
+        self.assertLess(self.clock.monotonic(), 4.4)
+
+    def test_file_change_restarts_audit_budget_and_backoff(self):
+        self.populate()
+        self.audit_effect = lambda *args, **kwargs: self.clock.monotonic() >= 12
+        self.clock.later(10.5, lambda: (self.target / "frames_bin.bin").write_bytes(b"new final data"))
+        result = self.wait(timeout=90)
+        self.assertTrue(result.passed)
+        self.assertGreaterEqual(self.clock.monotonic(), 12)
+        self.assertLess(self.audit_times[-2], 12)
+        self.assertTrue(any(value > 9 for value in [call.kwargs["native_timeout"]
+                                                   for call in self.validator.call_args_list[1:]]))
+
+    def test_resumed_native_save_restarts_short_audit_budget(self):
+        self.populate()
+        self.audit_effect = lambda *args, **kwargs: self.clock.monotonic() >= 14
+        self.clock.later(10.5, lambda: setattr(self.follower, "current_recording", self.task))
+        self.clock.later(13, lambda: setattr(self.follower, "current_recording", None))
+        self.assertTrue(self.wait(timeout=90).passed)
+        self.assertGreaterEqual(self.audit_times[-1], 14)
+        self.assertAlmostEqual(self.validator.call_args.kwargs["native_timeout"], 10)
+
+    def test_path_change_restarts_short_audit_budget(self):
+        self.populate()
+        actual = self.populate(self.root / "completed elsewhere" / self.task)
+        self.audit_effect = lambda target, **kwargs: Path(target) == actual
+        self.clock.later(10.5, lambda: setattr(self.follower, "last_kept_path", str(actual)))
+        result = self.wait(timeout=90)
+        self.assertTrue(result.passed)
+        self.assertEqual(Path(result.target), actual)
+        self.assertGreaterEqual(self.audit_times[-1], 11.5)
+        self.assertAlmostEqual(self.validator.call_args.kwargs["native_timeout"], 10)
+
     def test_missing_artifact_timeout_reports_the_missing_name(self):
         self.populate()
         (self.target / "raw" / "input_events.csv").unlink()
