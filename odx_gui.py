@@ -772,9 +772,9 @@ class OdxAutoPilotGUI:
         choice_row = tk.Frame(self.frame_host_choices, bg=ModernTheme.BG_CARD_LIGHT)
         choice_row.pack(fill="x", padx=5, pady=(0, 6))
         for label, choice, color in (
-            ("CHỌN TASK -FIX (F11)", "FIX", ModernTheme.ACCENT_AMBER),
-            ("CHỌN TASK TIẾP", "NEXT", ModernTheme.ACCENT_BLUE),
-            ("CHỌN TASK GỐC (F9)", "CANCEL", ModernTheme.ACCENT_GREEN),
+            ("QUAY -FIX (F11)", "FIX", ModernTheme.ACCENT_AMBER),
+            ("QUAY TASK TIẾP (F10)", "NEXT", ModernTheme.ACCENT_BLUE),
+            ("QUAY TASK GỐC (F9)", "CANCEL", ModernTheme.ACCENT_GREEN),
         ):
             tk.Button(
                 choice_row, text=label, font=("Segoe UI", 9, "bold"),
@@ -783,7 +783,7 @@ class OdxAutoPilotGUI:
             ).pack(side="left", fill="x", expand=True, padx=3)
 
         tk.Label(
-            card_action, text="F11: Chọn mã task -fix   |   F10: Bắt đầu / Dừng quay",
+            card_action, text="F10: Bắt đầu / Dừng quay   |   F11/F9: Quay theo lựa chọn trên HUD",
             font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD
         ).pack(anchor="w", padx=15, pady=(0, 8))
 
@@ -1376,7 +1376,7 @@ class OdxAutoPilotGUI:
                             ("is_in_cooldown", "cooldown")):
             if getattr(self, flag, False):
                 return phase
-        if self._pending_sync_start_task:
+        if self._pending_sync_start_task and self._sync_start_after is not None:
             return "preparing"
         return "choices" if self.abort_state else "idle"
 
@@ -1415,6 +1415,9 @@ class OdxAutoPilotGUI:
                 ("hud_show_roster", True), ("hud_scale", 1.0), ("hud_opacity", .95), ("hud_language", "vi"))})
 
     def stop_settings_sync(self):
+        if self._pending_sync_start_task:
+            self.host_trigger_emergency_stop()
+            self._pending_sync_start_task = self._sync_start_after = None
         server = getattr(self, "_sync_server", None)
         if server is not None:
             server.stop()
@@ -1452,12 +1455,14 @@ class OdxAutoPilotGUI:
                     prefix = "[TEST màn hình] " if self.capture_test_mode() else ""
                     self.lbl_host_sync.config(text=f"{prefix}Đồng bộ Host: bản {revision} · cổng {self._sync_server.port}", fg=ModernTheme.ACCENT_GREEN)
                     pending = self._pending_sync_start_task
-                    if pending and pending == self.active_task_id and not self.operation_busy():
+                    if pending and pending != self.active_task_id:
+                        self.host_trigger_emergency_stop()
+                    elif pending and not self.operation_busy() and not data.get("current_session"):
                         members = data.get("members", [])
                         players = {str(m.get("player_id")) for m in members if str(m.get("player_id")) != host_id}
+                        after = getattr(self, "_sync_start_after", None)
                         if (self.tracker.is_all_ready(expected=self.expected_players())
-                                and players <= self._sync_server.applied_players(
-                                    revision, after=getattr(self, "_sync_start_after", None))):
+                                and (after is None or players <= self._sync_server.applied_players(revision, after=after))):
                             self.host_trigger_start()
                 elif not self._sync_polling:
                     self._sync_polling = True
@@ -2228,7 +2233,16 @@ class OdxAutoPilotGUI:
                                       expected_players=self.expected_players(), follower=self.follower)
         self.tracker.start()
 
-    def host_trigger_start(self):
+    def wait_to_start_host_task(self, detail):
+        self._pending_sync_start_task = self.active_task_id
+        self.btn_host_emergency.config(state="normal")
+        if self.tracker:
+            self.tracker.pause_hud()
+        text = f"CHỜ QUAY [{self.active_task_id}] · {detail} · F10: HỦY CHỜ"
+        self.lbl_host_status.config(text=text, fg=ModernTheme.ACCENT_AMBER)
+        self.overlay.show_roster_hud(text, fg_color="#F59E0B")
+
+    def host_trigger_start(self, *, wait_for_ready=False):
         if self.current_mode != "HOST" or not self.odx_opened:
             self.log("Hãy mở Odx Capture ở chế độ HOST trước khi bắt đầu.", "WARN")
             return
@@ -2278,9 +2292,6 @@ class OdxAutoPilotGUI:
         if not room_data or not isinstance(room_data.get("members"), list):
             self.log("Chưa xác nhận trạng thái phòng; hãy chờ kết nối trước khi bắt đầu.", "WARN")
             return
-        if room_data.get("current_session"):
-            self.log("Round trước vẫn đang xử lý; hãy chờ phòng kết thúc trước khi bắt đầu task.", "WAIT")
-            return
         members = room_data["members"]
         host_id = room_data.get("host")
         try:
@@ -2298,6 +2309,12 @@ class OdxAutoPilotGUI:
             self.lbl_host_status.config(text="CHƯA CHO QUAY: " + detail, fg=ModernTheme.ACCENT_RED)
             self.log("Chặn bắt đầu vì Odx báo lỗi thành viên: " + detail, "ERROR")
             return
+        if room_data.get("current_session"):
+            detail = "Odx đang xử lý round trước"
+            if wait_for_ready:
+                self.wait_to_start_host_task(detail)
+            self.log(detail, "WAIT")
+            return
         unready = [str(m.get("name") or m.get("player_id")) for idx, m in enumerate(members)
                    if not ((str(m.get("player_id")) == str(host_id)) or (idx == 0 and not host_id))
                    and not self.current_member_ready(m, host_id, idx)]
@@ -2312,7 +2329,10 @@ class OdxAutoPilotGUI:
             else:
                 detail = "Phòng hoặc thành viên còn bận; chưa xác nhận sẵn sàng."
             self.log(detail, "WARN")
-            self.overlay.show_roster_hud(f"{ready_count}/{expected} SAN SANG - CHUA BAT DAU", fg_color="#EF4444")
+            if wait_for_ready:
+                self.wait_to_start_host_task(f"{ready_count}/{expected} SẴN SÀNG")
+            else:
+                self.overlay.show_roster_hud(f"{ready_count}/{expected} SAN SANG - CHUA BAT DAU", fg_color="#EF4444")
             return
         self.update_task_id_preview()
         if not self.valid_task_id(self.active_task_id):
@@ -2349,9 +2369,7 @@ class OdxAutoPilotGUI:
                 self.log(f"Chưa đồng bộ cấu hình: {exc}", "ERROR")
                 return
             if waiting:
-                self._pending_sync_start_task = self.active_task_id
-                self.btn_host_emergency.config(state="normal")
-                self.lbl_host_status.config(text=f"CHỜ PLAYER ĐỒNG BỘ ĐỂ QUAY [{self.active_task_id}]", fg=ModernTheme.ACCENT_AMBER)
+                self.wait_to_start_host_task("CHỜ PLAYER ĐỒNG BỘ")
                 self.log(f"Chờ Player áp dụng cấu hình bản {revision}: {', '.join(sorted(waiting))}.", "WAIT")
                 return
             start_guard.update(server=server, settings=settings, revision=revision,
@@ -2627,7 +2645,11 @@ class OdxAutoPilotGUI:
             self._sync_start_after = None
             self.btn_host_emergency.config(state="disabled")
             self.log("Đã hủy yêu cầu quay đang chờ đồng bộ; chưa gửi F10.", "CANCEL")
-            self.lbl_host_status.config(text="ĐÃ HỦY CHỜ QUAY - F10 ĐỂ BẮT ĐẦU", fg=ModernTheme.ACCENT_AMBER)
+            text = "ĐÃ HỦY CHỜ QUAY - F10 ĐỂ BẮT ĐẦU"
+            self.lbl_host_status.config(text=text, fg=ModernTheme.ACCENT_AMBER)
+            self.overlay.show_roster_hud(text, fg_color="#F59E0B")
+            if self.tracker:
+                self.tracker.resume_hud()
             return
         if self.is_stopping or self.is_validating or self.is_updating:
             self.log("Đang chờ Odx hoàn tất; không gửi thêm F10.", "WAIT")
@@ -2798,6 +2820,7 @@ class OdxAutoPilotGUI:
         self.is_in_cooldown = False
         self.abort_state = None
         self.hide_host_choices()
+        self._pending_sync_start_task = None
         self._sync_start_after = None
         self.set_task_controls_enabled(True)
         base_id = re.sub(r"-fix\d+$", "", self.original_task_before_abort or self.active_task_id)
@@ -2815,20 +2838,20 @@ class OdxAutoPilotGUI:
             return
         self._pending_sync_start_task = None
         self._sync_start_after = None
-        if choice == "CANCEL":
-            base_id = self.original_task_before_abort or re.sub(r"-fix\d+$", "", self.active_task_id)
-            self.reset_host_task()
-        else:
-            task_id = self.pending_fix_task if choice == "FIX" else self.pending_next_task
-            self.abort_state = None
-            self.hide_host_choices()
-            self.select_task_id(task_id)
+        self._sync_start_nonce = None
+        task_id = {"FIX": self.pending_fix_task, "NEXT": self.pending_next_task,
+                   "CANCEL": self.original_task_before_abort}[choice]
+        self.abort_state = None
+        self.hide_host_choices()
+        self.select_task_id(task_id)
         self.btn_host_start.config(state="normal" if self.odx_opened else "disabled")
         self.btn_host_emergency.config(state="disabled")
-        text = f"ĐÃ CHỌN [{self.active_task_id}] - BẤM F10 ĐỂ QUAY"
-        self.lbl_host_status.config(text=text, fg=ModernTheme.ACCENT_GREEN)
-        self.overlay.show_roster_hud(text, fg_color="#A7F3D0")
-        self.log(text, "TASK")
+        self.lbl_host_status.config(text=f"ĐÃ CHỌN [{task_id}]", fg=ModernTheme.ACCENT_AMBER)
+        self.overlay.clear()
+        self.log(f"Đã chọn quay [{task_id}].", "TASK")
+        self.host_trigger_start(wait_for_ready=True)
+        if self.tracker and not (self.abort_state or self._pending_sync_start_task or self.operation_busy()):
+            self.tracker.resume_hud()
 
     def show_abort_choices(self):
         base_id = re.sub(r"-fix\d+$", "", self.active_task_id)
@@ -2851,7 +2874,9 @@ class OdxAutoPilotGUI:
             panel.pack(fill="x", padx=12, pady=(0, 8))
         if self.tracker:
             self.tracker.pause_hud()
-        text = f"F11: CHỌN -FIX [{self.pending_fix_task}] | F10: QUAY TASK TIẾP | F9: CHỌN TASK GỐC"
+        text = (f"F11: QUAY -FIX [{self.pending_fix_task}]\n"
+                f"F10: QUAY TASK TIẾP [{self.pending_next_task}]\n"
+                f"F9: QUAY TASK GỐC [{base_id}]")
         self.lbl_host_status.config(text=text, fg=ModernTheme.ACCENT_AMBER)
         self.overlay.show_roster_hud(text, fg_color="#F59E0B")
         self.log(text, "TASK")
@@ -4080,7 +4105,6 @@ class OdxAutoPilotGUI:
                 self.log("Chưa xác nhận trạng thái Odx; không gửi lại F10. Hãy kiểm tra Odx.", "ERROR")
             elif self.abort_state == "AWAITING_CHOICE":
                 self.host_choose_option("NEXT")
-                self.host_trigger_start()
             elif self.is_recording or self.is_counting_down:
                 self.host_trigger_emergency_stop()
             else:
@@ -4089,12 +4113,11 @@ class OdxAutoPilotGUI:
             if self.abort_state == "AWAITING_CHOICE":
                 self.host_choose_option("FIX")
             else:
-                self.log("F11 chỉ chọn mã task -fix; bấm F10 sau khi chọn mới bắt đầu quay.", "WAIT")
+                self.log("F11 quay -fix khi HUD lựa chọn đang hiện.", "WAIT")
+        elif key == 0x78 and self.abort_state == "AWAITING_CHOICE":
+            self.host_choose_option("CANCEL")
         elif key in (0x78, 0x77):
-            if self.abort_state == "AWAITING_CHOICE":
-                self.host_choose_option("CANCEL")
-            else:
-                self.host_cancel_and_reset()
+            self.host_cancel_and_reset()
 
     def on_side_mouse_button_pressed(self, btn_name):
         """Cảnh báo bằng HUD để không đưa tiếng beep vào bản quay."""

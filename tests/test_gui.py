@@ -328,20 +328,16 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(self.gui.is_counting_down)
         self.assertFalse(self.gui.is_recording)
 
-    def test_fix_choice_sets_folder_name_then_explicit_f10_starts_verified_task(self):
+    def test_fix_choice_sets_folder_name_and_starts_verified_task(self):
         self.gui.abort_state = "AWAITING_CHOICE"
         self.gui.watch_start = Mock()
         self.gui.host_choose_option("FIX")
         self.assertEqual(self.gui.active_task_id, "asm-s221-01-fix1")
         self.assertEqual(self.gui.ent_full_task.get(), "asm-s221-01-fix1")
         self.assertEqual(self.gui.config["task_id_override"], "asm-s221-01-fix1")
-        self.assertFalse(DeferredThread.created)
         self.assertIsNone(self.gui._pending_sync_start_task)
-        self.assertFalse(self.gui.is_counting_down)
+        self.assertTrue(self.gui.is_counting_down)
         self.backend.send_toggle_hotkey.assert_not_called()
-        self.assertIn("F10", self.gui.lbl_host_status.options["text"])
-
-        self.gui.handle_host_hotkey(0x79)
         self.assertEqual(len(DeferredThread.created), 1)
         DeferredThread.created[-1].run()
         self.backend.send_toggle_hotkey.assert_called_once_with(123)
@@ -805,7 +801,7 @@ class GuiTests(unittest.TestCase):
             client.instance_id = "restarted-host"
             self.assertFalse(self.gui.player_ready_request_allowed(0, 0, "p1", 0))
 
-    def test_fix_selection_never_auto_starts_after_ack_until_f10_is_requested(self):
+    def test_fix_choice_starts_once_after_fresh_player_ack(self):
         self.gui._sync_required = True
         self.gui.room_code = "ABC123"
         self.gui._sync_key = ("HOST", "ABC123", "host", "")
@@ -817,25 +813,13 @@ class GuiTests(unittest.TestCase):
         self.gui.show_abort_choices()
         self.gui.handle_host_hotkey(0x7A)
         self.assertEqual(self.gui.active_task_id, "asm-s221-01-fix1")
-        self.assertIsNone(self.gui._pending_sync_start_task)
+        self.assertEqual(self.gui._pending_sync_start_task, "asm-s221-01-fix1")
         self.assertFalse(self.gui.is_counting_down)
         self.assertFalse(DeferredThread.created)
 
         self.gui.sync_settings_tick()
         self.assertFalse(DeferredThread.created)
         self.backend.send_toggle_hotkey.assert_not_called()
-        server.applied_players.return_value = {"p1", "p2", "p3"}
-        self.gui.sync_settings_tick()
-        self.assertFalse(DeferredThread.created)
-        self.assertIsNone(self.gui._pending_sync_start_task)
-        self.backend.send_toggle_hotkey.assert_not_called()
-
-        server.applied_players.return_value = set()
-        self.gui.handle_host_hotkey(0x79)
-        self.assertEqual(self.gui._pending_sync_start_task, "asm-s221-01-fix1")
-        self.assertFalse(DeferredThread.created)
-        self.gui.sync_settings_tick()
-        self.assertFalse(DeferredThread.created)
         server.applied_players.return_value = {"p1", "p2", "p3"}
         self.gui.sync_settings_tick()
         self.assertEqual(self.gui.active_task_id, "asm-s221-01-fix1")
@@ -870,6 +854,45 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(DeferredThread.created)
         self.backend.send_toggle_hotkey.assert_not_called()
         self.backend.stop_recording_verified.assert_not_called()
+
+    def test_next_choice_waits_for_previous_round_ready_then_requests_fresh_ack(self):
+        self.gui._sync_required = True
+        self.gui.room_code = "ABC123"
+        self.gui._sync_key = ("HOST", "ABC123", "host", "")
+        server = Mock(room_code="ABC123", host_id="host", port=45455)
+        server.publish.return_value = 7
+        server.applied_players.return_value = set()
+        self.gui._sync_server = server
+        self.gui._sync_start_nonce = "previous-round"
+        self.gui.watch_start = Mock()
+        self.gui.tracker.latest_data["current_session"] = "asm-s221-01"
+        player = self.gui.tracker.latest_data["members"][1]
+        player["ready"] = False
+        self.gui.tracker.is_all_ready.side_effect = lambda **kw: player["ready"]
+
+        self.gui.show_abort_choices()
+        self.gui.handle_host_hotkey(0x79)
+        self.assertEqual(self.gui._pending_sync_start_task, "asm-s221-02")
+        self.assertIn("asm-s221-02", self.gui.lbl_host_status.options["text"])
+        self.assertEqual(self.gui.shared_phase(), "idle")
+        self.assertIsNone(self.gui._sync_start_nonce)
+        self.gui.sync_settings_tick()
+        self.gui.tracker.latest_data.pop("current_session")
+        self.gui.sync_settings_tick()
+        self.assertFalse(DeferredThread.created)
+        server.applied_players.assert_not_called()
+
+        player["ready"] = True
+        self.gui.sync_settings_tick()
+        self.assertEqual(self.gui.shared_phase(), "preparing")
+        self.assertTrue(self.gui._sync_start_nonce)
+        self.assertFalse(DeferredThread.created)
+        server.applied_players.return_value = {"p1", "p2", "p3"}
+        self.gui.sync_settings_tick()
+        self.assertEqual(len(DeferredThread.created), 1)
+        DeferredThread.created[0].run()
+        self.backend.send_toggle_hotkey.assert_called_once_with(123)
+        self.gui.watch_start.assert_called_once_with(self.gui._transition_token, "asm-s221-02")
 
     def test_busy_role_switch_is_blocked(self):
         self.gui.is_recording = True
@@ -912,7 +935,7 @@ class GuiTests(unittest.TestCase):
         self.gui.handle_host_hotkey(0x79)
         self.gui.host_trigger_emergency_stop.assert_called_once_with()
 
-    def test_manual_stop_then_f11_only_selects_fix_until_next_f10(self):
+    def test_manual_stop_then_f11_starts_fix_without_second_hotkey(self):
         self.gui.watch_start = Mock()
         self.gui.handle_host_hotkey(0x79)
         self.assertTrue(self.gui.is_counting_down)
@@ -961,14 +984,12 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.gui.progress, {"schema": 1, "batches": {}})
 
         self.gui.handle_host_hotkey(0x7A)
-        self.assertEqual(len(DeferredThread.created), 2)
+        self.assertEqual(len(DeferredThread.created), 3)
         self.assertEqual(self.gui.active_task_id, "asm-s221-01-fix1")
         self.assertFalse(self.gui.frame_host_choices.visible)
-        self.assertFalse(self.gui.is_counting_down)
+        self.assertTrue(self.gui.is_counting_down)
         self.assertIsNone(self.gui._pending_sync_start_task)
         self.backend.send_toggle_hotkey.assert_called_once_with(123)
-        self.gui.handle_host_hotkey(0x79)
-        self.assertEqual(len(DeferredThread.created), 3)
         DeferredThread.created[2].run()
         self.assertEqual(self.backend.send_toggle_hotkey.call_count, 2)
         self.gui.watch_start.assert_called_with(3, "asm-s221-01-fix1")
@@ -993,7 +1014,7 @@ class GuiTests(unittest.TestCase):
         self.gui.handle_host_hotkey(0x7A)
         self.assertEqual(selected, "asm-s221-01-fix1")
         self.assertEqual(self.gui.active_task_id, selected)
-        self.assertFalse(DeferredThread.created)
+        self.assertEqual(len(DeferredThread.created), 1)
         self.assertIsNone(self.gui._pending_sync_start_task)
         self.backend.send_toggle_hotkey.assert_not_called()
         self.backend.stop_recording_verified.assert_not_called()
@@ -1155,12 +1176,13 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(self.gui.is_counting_down)
         self.assertEqual(len(DeferredThread.created), 1)
 
-    def test_f9_in_choices_selects_original_folder_without_starting(self):
+    def test_f9_in_choices_starts_unused_original_folder(self):
         self.gui.select_task_id("asm-s221-01-fix3")
         self.gui.show_abort_choices()
         self.gui.handle_host_hotkey(0x78)
         self.assertEqual(self.gui.active_task_id, "asm-s221-01")
-        self.assertFalse(DeferredThread.created)
+        self.assertEqual(len(DeferredThread.created), 1)
+        self.assertTrue(self.gui.is_counting_down)
         self.assertIsNone(self.gui._pending_sync_start_task)
         self.backend.send_toggle_hotkey.assert_not_called()
 
@@ -1184,34 +1206,33 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.gui.pending_fix_task, "asm-s221-01-fix1")
         self.assertEqual(self.gui.pending_next_task, "asm-s221-02")
         choice_text = self.gui.lbl_host_status.options["text"]
-        for shortcut in ("F11", "F10", "F9"):
-            self.assertIn(shortcut, choice_text)
+        self.assertEqual(choice_text.splitlines(), [
+            "F11: QUAY -FIX [asm-s221-01-fix1]",
+            "F10: QUAY TASK TIẾP [asm-s221-02]",
+            "F9: QUAY TASK GỐC [asm-s221-01]",
+        ])
+        self.gui.overlay.show_roster_hud.assert_called_with(choice_text, fg_color="#F59E0B")
         self.assertFalse(self.gui.is_validating)
         self.assertEqual(self.gui.progress, {"schema": 1, "batches": {}})
 
-    def test_next_choice_hides_panel_and_selects_next_task_without_starting(self):
+    def test_next_choice_button_hides_panel_and_starts_next_task(self):
         self.gui.show_abort_choices()
         self.assertTrue(self.gui.frame_host_choices.visible)
         self.gui.host_choose_option("NEXT")
         self.assertFalse(self.gui.frame_host_choices.visible)
-        self.assertFalse(self.gui.is_counting_down)
+        self.assertTrue(self.gui.is_counting_down)
         self.assertEqual(self.gui.active_task_id, "asm-s221-02")
-        self.assertFalse(DeferredThread.created)
+        self.assertEqual(len(DeferredThread.created), 1)
         self.assertIsNone(self.gui._pending_sync_start_task)
         self.backend.send_toggle_hotkey.assert_not_called()
 
-    def test_base_choice_cannot_overwrite_original_task_even_after_explicit_f10(self):
+    def test_base_choice_cannot_overwrite_original_task(self):
         self.gui.select_task_id("asm-s221-01-fix3")
         self.gui.show_abort_choices()
         self.backend.is_task_already_recorded.return_value = (True, "existing-original-capture")
         self.gui.watch_start = Mock()
         self.gui.host_choose_option("CANCEL")
         self.assertEqual(self.gui.active_task_id, "asm-s221-01")
-        self.assertFalse(self.gui.frame_host_choices.visible)
-        self.assertFalse(self.gui.is_counting_down)
-        self.assertFalse(DeferredThread.created)
-        self.assertIsNone(self.gui._pending_sync_start_task)
-        self.gui.handle_host_hotkey(0x79)
         self.assertFalse(self.gui.is_counting_down)
         self.assertFalse(DeferredThread.created)
         self.assertIsNone(self.gui._pending_sync_start_task)

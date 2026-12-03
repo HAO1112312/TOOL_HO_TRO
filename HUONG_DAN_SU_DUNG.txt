@@ -1,5 +1,5 @@
 ========================================================================
-     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.23)
+     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.24)
              GIAO DIỆN HIỆN ĐẠI (STUDIO UX/UI) & BACKEND ĐỒNG BỘ
 ========================================================================
 
@@ -35,7 +35,7 @@
   Thiếu bằng chứng thời gian cho phím lạ thì chưa PASS, chờ hoặc kiểm định lại.
 - Host cần PASS cục bộ + Odx ALL OK + PASS kiểm định của mọi Player trước khi
   ghi hoàn tất/tăng task. Player gửi kết quả về Host trước khi tự Ready.
-  Cập nhật cùng v3.2.23 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
+  Cập nhật cùng v3.2.24 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
 - Chưa thêm tiêu chí cho nhãn Input data validity của bên duyệt; tạm để lại
   theo yêu cầu. Các kiểm định sẵn có vẫn hoạt động.
 
@@ -66,7 +66,7 @@
 - F10 dùng nhận diện native đã chuẩn bị, xác minh lại trực tiếp cửa sổ và
   nút Kết thúc đúng Host/room/task trước khi gọi. Không chờ API trên đường
   phát lệnh; xác nhận kết thúc/lưu/kiểm định vẫn theo Odx và server.
-- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.23. Thay file trên
+- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.24. Thay file trên
   đĩa không thay phiên Python đang chạy; bản đang mở vẫn dùng mã lúc khởi động.
 - HUD và đồng hồ Host/Player dùng chung cách hiển thị phần mười giây.
   Player dùng cùng mẫu thời gian cho HUD và giao diện, kể cả khi VM cập nhật chậm.
@@ -149,19 +149,16 @@
    - Chỉ có hai nút điều khiển quay: [BẮT ĐẦU (F10)] và [DỪNG KHẨN CẤP (F10)].
    - Khi đang quay/đếm ngược, bấm F10 lần nữa để dừng khẩn cấp bằng chính F10.
      Nếu chưa gửi lệnh bắt đầu, tool hủy chuẩn bị mà không phát thêm phím.
-   - Chờ Odx xử lý xong, bấm F11 để CHỌN mã task -fix (tên thư mục), rồi bấm F10 để quay.
-     F11 không phát lệnh quay và không tự xếp lệnh quay chờ đồng bộ.
-     Nếu muốn chọn và quay thẳng task tiếp, bấm F10 tại bảng lựa chọn.
-     Dừng khẩn cấp không tự kiểm định hoặc tự tăng tiến độ task.
-     Ba nút trên tool chỉ CHỌN mã: TASK -FIX / TASK TIẾP / TASK GỐC; sau đó bấm F10 để quay.
-     CHỌN TASK GỐC (F9) chọn lại task gốc từ đầu, không đưa về task 01 của batch.
-     F9 không cho phép ghi đè: nếu tên task đã có trên Host hoặc Player, hãy chọn
-     F11 để dùng mã -fix chưa tồn tại rồi bấm F10. Thư mục rỗng và bản cancelled cũng giữ chỗ tên.
-   - F11 chỉ có tác dụng chọn -fix khi bảng lựa chọn xuất hiện; không gửi F11 sang Odx.
+   - Sau khi dừng, HUD hiện tên task bên cạnh từng lựa chọn. Bấm một lần
+     F11 để quay -fix, F10 để quay task tiếp hoặc F9 để quay mã task gốc.
+     Ba nút trên tool có cùng tác dụng. Khi đang chờ room, Ready hoặc đồng
+     bộ trước khi quay, bấm F10 để hủy yêu cầu.
+     Nếu mã task gốc đã có trên Host hoặc Player, dùng F11 để chọn bản -fix.
+     Thư mục rỗng và bản cancelled cũng giữ chỗ tên.
    - Khi đang kết thúc hoặc kiểm định, chờ hoàn tất rồi mới dùng phím tiếp.
      Tool chờ xác nhận dừng tối đa 30 giây, sau đó chờ kết quả Odx trước khi cho chọn FIX.
      Nếu chưa rõ trạng thái, tool giữ task và không gửi lại F10 để tránh bật quay lại.
-   - F8/F9: Kết thúc bằng F10 và chờ Odx xử lý xong trước khi về mã task gốc.
+   - Ngoài HUD lựa chọn, F8/F9 dùng để đặt lại mã task gốc.
 5. Khi kết thúc tự động đủ thời lượng: Tool kiểm tra bộ capture, key binding và dữ liệu chuột theo chế độ CHỈ ĐỌC.
    Chỉ tăng task khi kiểm định Host và mọi Player đạt, đồng thời Odx báo ALL OK.
    Nếu thiếu xác nhận hoặc kiểm định lỗi, tool giữ task hiện tại để xử lý.
@@ -173,7 +170,7 @@
 ------------------------------------------------------------------------
 ⭐ ĐỒNG BỘ CẤU HÌNH HOST–PLAYER
 ------------------------------------------------------------------------
-- Cập nhật cùng bản 3.2.23 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
+- Cập nhật cùng bản 3.2.24 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
 - Host là nguồn chung cho mã task, thời lượng đã random, quy tắc random, số máy,
   thời gian nghỉ, tiến trình round, game, ghi âm và các lựa chọn hiển thị HUD.
   Mốc nhắc đổi hành động được chọn một lần cho mỗi yêu cầu bắt đầu, không random

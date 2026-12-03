@@ -127,7 +127,7 @@ class OdxOverlay:
 
         self.hud_lbl = tk.Label(
             self.hud_win, text="", font=("Consolas", 11, "bold"),
-            fg="#f9fafb", bg="#111827"
+            fg="#f9fafb", bg="#111827", justify="left"
         )
         self.hud_lbl.pack(expand=True, fill="both")
         self._apply_stealth(self.hud_win)
@@ -229,12 +229,8 @@ class OdxOverlay:
                           and (cmd != "SHOW_ROSTER" or ui_preferences["hud_show_roster"])):
                         text, fg_col = args
                         last_hud_kind = cmd
-                        self.hud_lbl.config(text=text, fg=fg_col)
-                        scale = ui_preferences["hud_scale"]
-                        available = max(1, screen_w - 40)
-                        calc_w = min(available, max(int(500 * scale), int(len(text) * 11.5 * scale) + 60))
-                        calc_x = (screen_w - calc_w) // 2
-                        self.hud_win.geometry(f"{calc_w}x{max(24, int(hud_h * scale))}+{calc_x}+{hud_y}")
+                        self.hud_lbl.config(text=text, fg=fg_col, wraplength=0)
+                        self._size_hud(text, ui_preferences["hud_scale"], screen_w)
                         self.hud_win.deiconify()
                     elif cmd == "HIDE_HUD":
                         self.hud_win.withdraw()
@@ -312,6 +308,16 @@ class OdxOverlay:
             return True
         return False
 
+    def _size_hud(self, text, scale, screen_width):
+        lines = text.split("\n")
+        width = min(max(1, screen_width - 40),
+                    max(round(500 * scale), int(max(map(len, lines)) * 11.5 * scale) + 60))
+        height = max(24, round(46 * scale))
+        if len(lines) > 1:
+            self.hud_lbl.config(wraplength=max(1, width - 32))
+            height = max(height, self.hud_lbl.winfo_reqheight() + round(16 * scale))
+        self.hud_win.geometry(f"{width}x{height}+{(screen_width - width) // 2}+12")
+
     def _apply_window_preferences(self, preferences, screen_w, screen_h):
         """Apply queued preferences exclusively on the overlay's Tk thread."""
         scale = preferences["hud_scale"]
@@ -325,10 +331,7 @@ class OdxOverlay:
                                     (self.banner_l1, "Arial", 14),
                                     (self.banner_l2, "Arial", 11)):
             label.config(font=(family, max(6, round(size * scale)), "bold"))
-        available = max(1, screen_w - 40)
-        text = self.hud_lbl.cget("text")
-        width = min(available, max(round(500 * scale), int(len(text) * 11.5 * scale) + 60))
-        self.hud_win.geometry(f"{width}x{max(24, round(46 * scale))}+{(screen_w - width) // 2}+12")
+        self._size_hud(self.hud_lbl.cget("text"), scale, screen_w)
         width, height = min(max(1, screen_w - 40), round(340 * scale)), round(130 * scale)
         self.cd_win.geometry(f"{width}x{height}+{(screen_w - width) // 2}+{max(0, (screen_h - height) // 2 - 60)}")
         width, height = min(max(1, screen_w - 40), round(640 * scale)), round(75 * scale)
