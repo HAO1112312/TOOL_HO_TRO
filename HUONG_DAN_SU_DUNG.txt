@@ -1,5 +1,5 @@
 ========================================================================
-     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.24)
+     HƯỚNG DẪN SỬ DỤNG BỘ TOOL TỰ ĐỘNG HÓA ODX CAPTURE (v3.2.25)
              GIAO DIỆN HIỆN ĐẠI (STUDIO UX/UI) & BACKEND ĐỒNG BỘ
 ========================================================================
 
@@ -35,7 +35,7 @@
   Thiếu bằng chứng thời gian cho phím lạ thì chưa PASS, chờ hoặc kiểm định lại.
 - Host cần PASS cục bộ + Odx ALL OK + PASS kiểm định của mọi Player trước khi
   ghi hoàn tất/tăng task. Player gửi kết quả về Host trước khi tự Ready.
-  Cập nhật cùng v3.2.24 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
+  Cập nhật cùng v3.2.25 trên mọi máy; thiếu kết quả Player thì Host tiếp tục chờ.
 - Chưa thêm tiêu chí cho nhãn Input data validity của bên duyệt; tạm để lại
   theo yêu cầu. Các kiểm định sẵn có vẫn hoạt động.
 
@@ -46,9 +46,11 @@
 - Lời nhắc hiện chữ vàng có viền đen mảnh, nền hoàn toàn trong suốt;
   không có khung màu che game; tên task vẫn hiện bên dưới lời nhắc.
 - Mỗi round có một lần nhắc “THAY ĐỔI HÀNH ĐỘNG” lớn giữa màn hình trong 5 giây.
-  Host random một mốc 02:05–02:10, gửi cùng mốc cho Player trước khi bắt đầu.
-  Mốc tính từ lúc recorder ghi thật, không gồm countdown. Round ngắn hơn
+  Host chọn mốc 02:05–02:10 tính từ lúc recorder Host ghi thật. Player
+  dùng mốc của Host và hiện phần thời gian còn lại nếu nhận muộn. Round ngắn hơn
   126 giây không có lời nhắc này; có thể tắt bằng dấu chọn Nhắc đổi hành động.
+- Nếu Odx của Player thoát, tool hiện mã thoát và hoàn tất kiểm tra dữ liệu
+  đã lưu. Sau đó bấm MỞ LẠI ODX / VÀO PHÒNG để trở lại phòng.
 - Sau một round bình thường, Player chỉ tự Ready khi dữ liệu cục bộ ổn định,
   kiểm định PASS và Odx xác nhận ALL OK của đúng round. Nếu còn render, tool
   tiếp tục chờ tối đa 120 giây sau kiểm định; hết hạn có thể KIỂM ĐỊNH LẠI.
@@ -66,7 +68,7 @@
 - F10 dùng nhận diện native đã chuẩn bị, xác minh lại trực tiếp cửa sổ và
   nút Kết thúc đúng Host/room/task trước khi gọi. Không chờ API trên đường
   phát lệnh; xác nhận kết thúc/lưu/kiểm định vẫn theo Odx và server.
-- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.24. Thay file trên
+- Sau cập nhật phải mở lại tool và kiểm tra tiêu đề v3.2.25. Thay file trên
   đĩa không thay phiên Python đang chạy; bản đang mở vẫn dùng mã lúc khởi động.
 - HUD và đồng hồ Host/Player dùng chung cách hiển thị phần mười giây.
   Player dùng cùng mẫu thời gian cho HUD và giao diện, kể cả khi VM cập nhật chậm.
@@ -170,7 +172,7 @@
 ------------------------------------------------------------------------
 ⭐ ĐỒNG BỘ CẤU HÌNH HOST–PLAYER
 ------------------------------------------------------------------------
-- Cập nhật cùng bản 3.2.24 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
+- Cập nhật cùng bản 3.2.25 trên Host và mọi Player; giữ đủ các file đi kèm bộ tool.
 - Host là nguồn chung cho mã task, thời lượng đã random, quy tắc random, số máy,
   thời gian nghỉ, tiến trình round, game, ghi âm và các lựa chọn hiển thị HUD.
   Mốc nhắc đổi hành động được chọn một lần cho mỗi yêu cầu bắt đầu, không random

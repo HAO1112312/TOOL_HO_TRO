@@ -174,6 +174,7 @@ class OdxAutoPilotGUI:
         self.follower = be.LiveLogFollower()
         self.tracker = None
         self.player_proc = None
+        self._player_odx_exit = None
 
         # Load Saved Config & Progress
         self.cfg_file = os.path.join(be.TOOL_DIR, "autopilot_config.json")
@@ -1060,7 +1061,17 @@ class OdxAutoPilotGUI:
         if type(at) is not int or not 125 <= at <= 130:
             self._action_prompt_plans.pop(task, None)
             return
-        self._action_prompt_plans[task] = {"at": at, "cue_id": f"{task}:{settings.get('start_request_id') or 'native'}"}
+        cue_id = f"{task}:{settings.get('start_request_id') or 'native'}"
+        epoch = settings.get("round_start_epoch")
+        plan = {"at": at, "cue_id": cue_id}
+        if type(epoch) in (int, float) and 0 < epoch < 100_000_000_000:
+            previous = self._action_prompt_plans.get(task, {})
+            if previous.get("cue_id") == cue_id and previous.get("epoch") == epoch:
+                plan["start"] = previous["start"]
+            else:
+                plan["start"] = time.monotonic() + (epoch - time.time())
+            plan["epoch"] = epoch
+        self._action_prompt_plans[task] = plan
         if len(self._action_prompt_plans) > 128:
             self._action_prompt_plans.pop(next(iter(self._action_prompt_plans)))
 
@@ -1084,10 +1095,11 @@ class OdxAutoPilotGUI:
             seen[identity] = True
             if len(seen) > 128:
                 seen.pop(next(iter(seen)))
-            if elapsed >= target or elapsed > min(130.5, plan["at"] + 5):
+            remaining = min(plan["at"] + 5, target) - elapsed
+            if remaining < 0.1:
                 self.log(f"Bỏ nhắc hành động [{task_id}]: đã qua mốc đồng bộ {plan['at']}s.", "WAIT")
                 return False
-            queued = self.overlay.show_action_change(task_id, duration_sec=5, cue_id=plan["cue_id"])
+            queued = self.overlay.show_action_change(task_id, duration_sec=remaining, cue_id=plan["cue_id"])
             if queued:
                 self.log(f"THAY ĐỔI HÀNH ĐỘNG [{task_id}] tại {elapsed:.1f}s (Host chọn {plan['at']}s).", "HUD")
             return bool(queued)
@@ -1096,7 +1108,9 @@ class OdxAutoPilotGUI:
         if (generation != self._player_connection_generation or self._player_round_token != round_token
                 or self.current_mode != "PLAYER" or started is None):
             return
-        self.maybe_show_action_prompt(task, max(0, time.monotonic() - started), target)
+        anchor = getattr(self, "_action_prompt_plans", {}).get(task, {}).get("start")
+        if anchor is not None:
+            self.maybe_show_action_prompt(task, time.monotonic() - anchor, target)
 
     def round_target_duration(self, task_id):
         shared = getattr(self, "_shared_settings", {})
@@ -3197,6 +3211,8 @@ class OdxAutoPilotGUI:
         self._player_validation_failed = False
         self._player_failed_audit = None
         self._player_ready_after_round = None
+        self._player_odx_exit = None
+        self._action_prompt_plans = {}
         self.player_connection_active = True
         self.btn_p_connect.config(state="disabled", text="ĐANG KẾT NỐI...")
         self.lbl_p_status.config(text=f"ĐANG KIỂM TRA PHÒNG [{rcode}]...", fg=ModernTheme.ACCENT_AMBER)
@@ -3331,7 +3347,7 @@ class OdxAutoPilotGUI:
         elif tag == "ERROR":
             self.player_connection_failed(generation, message)
 
-    def player_connection_failed(self, generation, error):
+    def player_connection_failed(self, generation, error, odx_exited=False):
         if generation != self._player_connection_generation:
             return
         self.cancel_player_ready(cancel_connection=True)
@@ -3344,12 +3360,39 @@ class OdxAutoPilotGUI:
         self._player_validation_failed = False
         self._player_failed_audit = None
         self._player_ready_after_round = None
+        self._player_report_inflight = None
         if self.tracker:
             self.tracker.stop()
             self.tracker = None
-        self.btn_p_connect.config(state="normal", text="KẾT NỐI VÀO PHÒNG")
-        self.lbl_p_status.config(text=f"KẾT NỐI THẤT BẠI: {error}", fg=ModernTheme.ACCENT_RED)
-        self.log(f"Kết nối thất bại: {error} Giữ nguyên cửa sổ Odx; có thể thử lại.", "ERROR")
+        if odx_exited:
+            self.stop_settings_sync()
+            self.btn_p_connect.config(state="normal", text="MỞ LẠI ODX / VÀO PHÒNG")
+            self.lbl_p_status.config(text=error, fg=ModernTheme.ACCENT_RED)
+        else:
+            self.btn_p_connect.config(state="normal", text="KẾT NỐI VÀO PHÒNG")
+            self.lbl_p_status.config(text=f"KẾT NỐI THẤT BẠI: {error}", fg=ModernTheme.ACCENT_RED)
+            self.log(f"Kết nối thất bại: {error} Giữ nguyên cửa sổ Odx; có thể thử lại.", "ERROR")
+
+    def player_odx_exited(self, generation, exit_code, task, round_token, interrupted):
+        if not self.is_running or generation != self._player_connection_generation:
+            return
+        detail = f"Odx đã thoát trên Player (mã 0x{exit_code & 0xffffffff:08X})"
+        if task:
+            detail += f" · [{task}]"
+        self._player_odx_exit = detail
+        self.log(detail, "ERROR")
+        self.cancel_player_ready(cancel_connection=True)
+        self.overlay.clear()
+        if interrupted:
+            self.player_recording_state(generation, task, False, round_token)
+            self.finish_player_validation(generation, task, round_token, False,
+                                          error=detail + " · chưa có xác nhận kết thúc round.")
+        if generation != self._player_connection_generation:
+            return
+        if self.is_validating:
+            self.lbl_p_status.config(text=detail + " · đang kiểm tra dữ liệu đã lưu", fg=ModernTheme.ACCENT_AMBER)
+        else:
+            self.player_connection_failed(generation, detail, odx_exited=True)
 
     def install_player_tracking(self, generation, rcode, pid):
         if generation != self._player_connection_generation:
@@ -3499,6 +3542,8 @@ class OdxAutoPilotGUI:
         target = 240
         handled_tasks = set()
         while self.is_running and generation == self._player_connection_generation:
+            process = getattr(self, "player_proc", None)
+            exit_code = process.poll() if process is not None and not self.is_connecting else None
             self.follower.check_new_lines()
             actual = self.follower.current_recording
             if actual and not recording and (not preparing or actual != task):
@@ -3565,6 +3610,9 @@ class OdxAutoPilotGUI:
                     self.follower.current_stopped = None
                     if not ended:
                         self.post_ui(self.player_countdown_cancelled, generation)
+            if exit_code is not None and not self.owned_odx_window():
+                self.post_ui(self.player_odx_exited, generation, exit_code, task, round_token, recording or preparing)
+                return
             if recording:
                 elapsed = time.monotonic() - started
                 self.overlay.update_recording(task, elapsed, target, blink=(int(elapsed) % 2 == 0), is_host=False)
@@ -3676,6 +3724,10 @@ class OdxAutoPilotGUI:
                         break
                     if outcome == "all_ok" or (cancelled and outcome == "cancelled"):
                         break
+                    exited = getattr(self, "_player_odx_exit", None)
+                    if exited:
+                        ok, error = False, exited + " · Odx chưa xác nhận kết quả round."
+                        break
                     now = time.monotonic()
                     if now >= deadline:
                         ok, error = False, f"Odx chưa xác nhận {'kết thúc' if cancelled else 'ALL OK'} cho [{task}] sau 120 giây; có thể kiểm định lại khi render xong."
@@ -3764,6 +3816,14 @@ class OdxAutoPilotGUI:
         if duration_seconds is not None:
             self.lbl_p_timer.config(text=f"{task}: {format_recording_clock(duration_seconds, self.round_target_duration(task))}")
             self.log(f"Thời lượng video Odx đã lưu [{task}]: {duration_seconds:.3f}s.", "RECORD")
+        exited = getattr(self, "_player_odx_exit", None)
+        if exited:
+            result = f"Kiểm định [{task}]: {'PASS' if ok and not cancelled else 'đã hủy' if ok else 'FAIL'}."
+            if error:
+                result += " " + error
+            self.log(result, "AUDIT")
+            self.player_connection_failed(generation, f"{exited} · {result}", odx_exited=True)
+            return
         if ok:
             self._player_failed_audit = None
             self._player_ready_after_round = (generation, round_token, task)

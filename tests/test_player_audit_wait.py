@@ -43,6 +43,51 @@ class PlayerAuditWaitTests(unittest.TestCase):
         self.gui.auto_ready_player_next_round.assert_called_once()
         self.assertIn("PASS", self.gui.lbl_p_status.options["text"])
 
+    def test_crash_after_stop_preserves_audit_and_releases_reconnect_after_report(self):
+        self.player()
+        self.gui._sync_required = True
+        host = Mock(instance_id="host-instance")
+        host.report_audit.return_value = True
+        self.gui._sync_client = host
+        self.gui._shared_audit_rounds = {"round-02": dict(
+            client=host, instance_id="host-instance", start_request_id="a" * 32, generation=0)}
+
+        self.gui.player_odx_exited(0, 0xC0000005, "round-02", 1, False)
+        self.assertEqual(self.gui._player_validation_token, (0, "round-02", 1))
+        self.assertTrue(self.gui.is_validating)
+        self.gui.post_player_round(0, "round-02", 1)
+        gui_fixture.DeferredThread.created[-1].run()
+
+        host.report_audit.assert_called_once_with("round-02", "a" * 32, "", True, "")
+        self.assertFalse(self.gui.player_connection_active)
+        self.assertFalse(self.gui.is_validating)
+        self.assertIn("MỞ LẠI ODX", self.gui.btn_p_connect.options["text"])
+        self.assertIn("PASS", self.gui.lbl_p_status.options["text"])
+        self.assertIn("0xC0000005", self.gui.lbl_p_status.options["text"])
+        self.gui.auto_ready_player_next_round.assert_not_called()
+        self.backend.cleanup_all_odx.assert_not_called()
+
+    def test_owned_process_exit_during_recording_without_stop_reports_failure(self):
+        self.player()
+        self.gui.is_validating = False
+        self.gui._player_round_token = 0
+        self.gui._player_validation_token = None
+        self.gui.follower.last_round_result = None
+        self.gui.follower.current_recording = "round-02"
+        self.gui.player_proc = Mock()
+        self.gui.player_proc.poll.return_value = 0xC0000005
+        self.gui.owned_odx_window = Mock(return_value=None)
+        self.backend.get_recording_start_time.return_value = 1
+
+        self.gui.player_follow_worker(0, "ABC123", "p1")
+
+        self.assertFalse(self.gui.is_player_recording)
+        self.assertFalse(self.gui.player_connection_active)
+        self.assertIn("chưa có xác nhận kết thúc", self.gui.lbl_p_status.options["text"])
+        self.assertIn("MỞ LẠI ODX", self.gui.btn_p_connect.options["text"])
+        self.backend.validate_finalized_capture.assert_not_called()
+        self.gui.auto_ready_player_next_round.assert_not_called()
+
     def test_true_failure_keeps_ready_blocked_and_exposes_error(self):
         detail = "raw/input_events.csv: malformed data"
         self.player(passed=False, error=detail)

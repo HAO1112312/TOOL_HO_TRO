@@ -1,6 +1,6 @@
 """One Host-chosen cue follows the native recording clock on every machine."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 if __package__:
     from . import test_gui as fixture
@@ -64,7 +64,8 @@ class ActionPromptGuiTests(unittest.TestCase):
             self.assertTrue(self.gui.maybe_show_action_prompt("round-01", 127.1, 240))
             draw.assert_not_called()
         self.gui.overlay.show_action_change.assert_called_once_with(
-            "round-01", duration_sec=5, cue_id="round-01:request-1")
+            "round-01", duration_sec=ANY, cue_id="round-01:request-1")
+        self.assertAlmostEqual(self.gui.overlay.show_action_change.call_args.kwargs["duration_sec"], 4.9)
 
     def test_countdown_does_not_show_and_active_ticks_show_only_once(self):
         self.recording()
@@ -94,14 +95,35 @@ class ActionPromptGuiTests(unittest.TestCase):
         self.assertFalse(self.gui.maybe_show_action_prompt("round-01", 130, 240))
         self.gui.overlay.show_action_change.assert_not_called()
 
-    def test_player_callback_uses_current_clock_and_rejects_old_round(self):
+    def test_player_callback_uses_host_epoch_despite_skewed_local_recorder_start(self):
         self.recording("PLAYER")
-        with patch.object(fixture.time, "monotonic", return_value=400):
-            self.gui.player_action_prompt_tick(1, "round-01", 0, 273, 240)
-            self.gui.player_action_prompt_tick(0, "round-01", 1, 273, 240)
+        settings = dict(task_id="round-01", action_prompt_at_seconds=127,
+                        start_request_id="request-1", round_start_epoch=1003.0)
+        with patch.object(fixture.time, "monotonic", return_value=300), \
+             patch.object(fixture.time, "time", return_value=1030):
+            self.gui.remember_shared_action_prompt(settings)
+        with patch.object(fixture.time, "monotonic", return_value=399):
+            self.gui.player_action_prompt_tick(0, "round-01", 0, 267, 240)
             self.gui.overlay.show_action_change.assert_not_called()
-            self.gui.player_action_prompt_tick(0, "round-01", 0, 273, 240)
-        self.gui.overlay.show_action_change.assert_called_once()
+        with patch.object(fixture.time, "monotonic", return_value=401):
+            self.gui.player_action_prompt_tick(1, "round-01", 0, 280, 240)
+            self.gui.player_action_prompt_tick(0, "round-01", 1, 280, 240)
+            self.gui.overlay.show_action_change.assert_not_called()
+            self.gui.player_action_prompt_tick(0, "round-01", 0, 280, 240)
+        self.gui.overlay.show_action_change.assert_called_once_with(
+            "round-01", duration_sec=4, cue_id="round-01:request-1")
+
+    def test_player_waits_for_shared_anchor_and_skips_expired_cue(self):
+        self.recording("PLAYER")
+        with patch.object(fixture.time, "monotonic", return_value=400), \
+             patch.object(fixture.time, "time", return_value=1100):
+            self.gui.player_action_prompt_tick(0, "round-01", 0, 270, 240)
+            self.gui.overlay.show_action_change.assert_not_called()
+            self.gui.remember_shared_action_prompt(dict(
+                task_id="round-01", action_prompt_at_seconds=125,
+                start_request_id="request-1", round_start_epoch=970))
+            self.gui.player_action_prompt_tick(0, "round-01", 0, 270, 240)
+            self.gui.overlay.show_action_change.assert_not_called()
 
     def test_host_advance_does_not_remove_current_player_cue(self):
         self.recording("PLAYER")

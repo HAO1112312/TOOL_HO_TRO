@@ -1,5 +1,0 @@
-ODX CAPTURE AUTO-PILOT v3.2.24 — 2026-12-03
-
-HUD sau khi dừng hiện mã task -fix, task tiếp và task gốc. Bấm F11, F10 hoặc F9 trên HUD hoặc nút tương ứng để bắt đầu task đã chọn khi Odx và Player sẵn sàng, không cần xác nhận lại. F10 hủy yêu cầu khi đang chờ quay. Các kiểm tra mã task trùng và đồng bộ trước khi bắt đầu vẫn được áp dụng.
-
-Cập nhật cùng v3.2.24 trên Host và mọi Player, rồi mở lại tool sau lượt quay.
