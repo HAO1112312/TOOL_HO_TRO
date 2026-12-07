@@ -212,6 +212,41 @@ class GuiAuditSyncTests(unittest.TestCase):
         self.gui.update_player_roster(0, "host", self.gui.tracker.latest_data["members"])
         self.gui.auto_ready_player_next_round.assert_called_once()
 
+    def test_auto_ntp_sync_scheduled_after_host_and_player_tasks_and_skipped_while_recording(self):
+        self.backend.sync_system_clock = Mock(return_value=(True, "Clock synced +1 ms"))
+        self.gui.badge_ntp = fixture.Widget()
+
+        # Host completion schedules auto NTP sync
+        self.host()
+        self.gui.schedule_auto_ntp_sync = Mock()
+        self.gui.run_post_capture_validation(self.task, 0)
+        self.gui.schedule_auto_ntp_sync.assert_called_once_with(self.task)
+
+        # Player completion schedules auto NTP sync
+        self.player()
+        self.gui.schedule_auto_ntp_sync = Mock()
+        self.gui.finish_player_validation(0, self.task, 1, True)
+        self.gui.schedule_auto_ntp_sync.assert_called_once_with(self.task)
+
+        # Skipped while recording
+        fixture.DeferredThread.created.clear()
+        self.gui.is_recording = True
+        self.gui._run_auto_ntp_sync(self.task)
+        self.assertFalse(fixture.DeferredThread.created)
+        self.gui.is_recording = False
+
+        # Runs silently in background when idle, updates badge, no modal dialogs, deduplicates inflight
+        self.gui._run_auto_ntp_sync(self.task)
+        self.assertEqual(len(fixture.DeferredThread.created), 1)
+        self.gui._run_auto_ntp_sync(self.task)  # ignored while inflight
+        self.assertEqual(len(fixture.DeferredThread.created), 1)
+        fixture.DeferredThread.created[0].run()
+        self.backend.sync_system_clock.assert_called_once_with()
+        self.assertEqual(self.gui.badge_ntp.options["text"], "NTP: [OK]")
+        self.assertFalse(self.gui._ntp_sync_inflight)
+        self.messages.showinfo.assert_not_called()
+        self.messages.showwarning.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

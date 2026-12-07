@@ -2934,6 +2934,7 @@ class OdxAutoPilotGUI:
             self.set_task_controls_enabled(True)
             self.btn_host_start.config(state="normal")
             self.show_abort_choices()
+            self.schedule_auto_ntp_sync(task_id)
             return
         self.is_validating = True
         threading.Thread(target=self.run_post_capture_validation, args=(task_id, token), daemon=True).start()
@@ -3133,6 +3134,7 @@ class OdxAutoPilotGUI:
                     self.select_task_id(next_task)
                 self.is_in_cooldown = True
                 self.cooldown_tick(token, int(self.config.get("cooldown_between_rounds_seconds", 12)))
+                self.schedule_auto_ntp_sync(task_id)
                 return
             result, next_task = self.record_task_completion(task_id)
             if result == "failed":
@@ -3146,6 +3148,7 @@ class OdxAutoPilotGUI:
             self.log(f"Odx báo ALL OK ({self.round_participant_count()} máy): [{task_id}].", "SUCCESS")
             if next_task:
                 self.select_task_id(next_task)
+            self.schedule_auto_ntp_sync(task_id)
             if self.batch_complete():
                 self.lbl_host_status.config(text=self.completion_text(), fg=ModernTheme.ACCENT_GREEN)
                 self.log(self.completion_text(), "PROGRESS")
@@ -3926,6 +3929,7 @@ class OdxAutoPilotGUI:
             self.lbl_p_status.config(text=f"{prefix}{'ĐÃ HỦY' if is_cancelled_label else 'ODX ALL OK'} [{task}] - TỰ ĐỘNG SẴN SÀNG", fg=ModernTheme.ACCENT_GREEN)
             self.btn_p_connect.config(state="disabled", text=f"ĐÃ KẾT NỐI [{self.room_code}]")
             self.auto_ready_player_next_round()
+            self.schedule_auto_ntp_sync(task)
         else:
             self._player_ready_after_round = None
             self._player_failed_audit = (generation, task, round_token)
@@ -4368,6 +4372,50 @@ class OdxAutoPilotGUI:
                 self.tracker.stop()
                 self.tracker = None
             self.player_start_connection()
+
+    def schedule_auto_ntp_sync(self, task_id=""):
+        if not getattr(self, "is_running", False):
+            return
+        root = getattr(self, "root", None)
+        if root is not None and callable(getattr(root, "after", None)):
+            try:
+                root.after(200, lambda tid=task_id: self._run_auto_ntp_sync(tid))
+            except Exception:
+                pass
+
+    def _run_auto_ntp_sync(self, task_id=""):
+        if (not getattr(self, "is_running", False)
+                or getattr(self, "_ntp_sync_inflight", False)
+                or self.is_recording or self.is_counting_down
+                or self.is_player_recording or self.p_counting_down
+                or self.is_stopping):
+            return
+        sync_fn = getattr(be, "sync_system_clock", None)
+        if not callable(sync_fn):
+            return
+        self._ntp_sync_inflight = True
+
+        def _worker():
+            ok, msg = False, ""
+            try:
+                ok, msg = sync_fn()
+            except Exception as exc:
+                msg = f"Lỗi đồng bộ NTP tự động: {exc}"
+            finally:
+                def _done():
+                    self._ntp_sync_inflight = False
+                    if not getattr(self, "is_running", False):
+                        return
+                    if hasattr(self, "badge_ntp"):
+                        self.badge_ntp.config(text="NTP: [OK]" if ok else "NTP: [CHƯA XÁC NHẬN]")
+                    suffix = f" sau task [{task_id}]" if task_id else ""
+                    self.log(f"Tự động đồng bộ NTP{suffix}: {msg}", "NTP")
+                self.post_ui(_done)
+
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception:
+            self._ntp_sync_inflight = False
 
     def run_sync_ntp(self):
         if self.operation_busy():
