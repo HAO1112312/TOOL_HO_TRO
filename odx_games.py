@@ -376,8 +376,13 @@ def _configure(game, timeout, cancel_event, on_status):
                         if last_error is None or exc.code != "GAME_UI_LOADING":
                             last_error = exc
                         if game is not None and not refreshed and exc.code == "GAME_SOURCE_UNAVAILABLE":
-                            request("refresh")
                             refreshed = True
+                            try:
+                                request("refresh")
+                            except GameCaptureError as refresh_exc:
+                                if not refresh_exc.retryable:
+                                    raise
+                                last_error = refresh_exc
                     if not announced and on_status is not None:
                         label = GAMES[game]["label"] if game else "ghi âm"
                         notify(f"Đang chờ Odx quét cửa sổ {label} và cấu hình nguồn quay...", "WAIT")

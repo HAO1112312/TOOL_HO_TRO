@@ -28,3 +28,13 @@ Tool_Tu_Dong_v*_CAP_NHAT.zip
 autopilot_progress.json
 autopilot_ui.json
 odx_capture_test_restore.json
+
+# Native binaries, reports, and local secrets.
+odx-capture-*/
+reports/
+odx-capture.json
+odx-app.json
+*.key
+*.pem
+.env
+.env.*

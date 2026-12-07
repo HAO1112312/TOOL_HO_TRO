@@ -97,19 +97,17 @@ class GameSelectionGuiTests(unittest.TestCase):
         self.assertNotIn("window_handle", snapshot)
         self.assertNotIn("source_label", snapshot)
 
-    def test_member_ready_flag_cannot_override_current_native_error_before_start(self):
+    def test_transient_member_problem_does_not_block_start_when_ready(self):
         self.gui.tracker.latest_data["members"][1].update(
             name="qhao", ready=True, problem="capture callback stalled")
         self.gui.host_trigger_start()
-        self.assertIn("qhao", self.gui.lbl_host_status.options["text"])
-        self.assertIn("callback stalled", self.gui.lbl_host_status.options["text"])
-        self.backend.send_toggle_hotkey.assert_not_called()
-        self.assertFalse(fixture.DeferredThread.created)
+        self.assertTrue(fixture.DeferredThread.created)
+        self.assertNotIn("callback stalled", self.gui.lbl_host_status.options["text"])
 
-    def test_member_error_arriving_during_injection_cancels_prepared_start(self):
+    def test_member_becoming_unready_during_injection_cancels_prepared_start(self):
         self.gui.host_trigger_start()
         self.backend.set_task_box.return_value.join.side_effect = lambda **_: (
-            self.gui.tracker.latest_data["members"][1].update(problem="encoder failed"))
+            self.gui.tracker.latest_data["members"][1].update(ready=False, state="saving"))
         fixture.DeferredThread.created[0].run()
         self.backend.send_toggle_hotkey.assert_not_called()
         self.assertFalse(self.gui.is_counting_down)

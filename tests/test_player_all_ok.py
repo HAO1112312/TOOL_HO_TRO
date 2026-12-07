@@ -1,4 +1,4 @@
-"""Ready needs both the stable local audit and the exact native round outcome."""
+"""Player auto-readies directly on Odx native ALL OK (or cancelled) without check-pass or mid-round error alerts."""
 import types
 import unittest
 from unittest.mock import Mock
@@ -12,7 +12,7 @@ else:
 class PlayerAllOkTests(unittest.TestCase):
     setUp = gui_fixture.GuiTests.setUp
 
-    def player(self, local_pass=True):
+    def player(self):
         task = "round-01"
         self.gui.current_mode = self.gui.view_mode = "PLAYER"
         self.gui.player_connection_active = True
@@ -24,9 +24,7 @@ class PlayerAllOkTests(unittest.TestCase):
         self.gui._shared_settings = dict(task_id=task, phase="choices")
         self.gui.is_validating = True
         self.gui.auto_ready_player_next_round = Mock()
-        self.backend.validate_finalized_capture = Mock(return_value=types.SimpleNamespace(
-            passed=local_pass, error="invalid frames" if not local_pass else "",
-            cancelled=False, duration_seconds=None))
+        self.backend.validate_finalized_capture = Mock(side_effect=AssertionError("check-pass removed"))
         self.clock = 0
         self.on_sleep = None
         def sleep(seconds):
@@ -36,7 +34,7 @@ class PlayerAllOkTests(unittest.TestCase):
         self.ns["time"] = types.SimpleNamespace(monotonic=lambda: self.clock, sleep=sleep)
         return task
 
-    def test_local_pass_waits_for_full_round_all_ok_then_readies(self):
+    def test_waits_for_full_round_all_ok_then_readies_without_local_audit(self):
         task = self.player()
         self.gui.follower.last_round_result = (task, "ok")
         observed = []
@@ -49,6 +47,7 @@ class PlayerAllOkTests(unittest.TestCase):
         self.assertEqual(observed, [None, None])
         self.assertEqual(self.gui._player_ready_after_round, (0, 1, task))
         self.gui.auto_ready_player_next_round.assert_called_once()
+        self.backend.validate_finalized_capture.assert_not_called()
         self.assertIn("ODX ALL OK", self.gui.lbl_p_status.options["text"])
         self.backend.cleanup_all_odx.assert_not_called()
 
@@ -63,7 +62,7 @@ class PlayerAllOkTests(unittest.TestCase):
         self.backend.fetch_room_status.assert_not_called()
         self.gui.auto_ready_player_next_round.assert_not_called()
 
-    def test_native_failure_blocks_local_pass_and_cancellation_without_false_pass(self):
+    def test_native_failure_blocks_auto_ready_without_false_pass(self):
         for cancelled in (False, True):
             with self.subTest(cancelled=cancelled):
                 task = self.player()
@@ -74,26 +73,15 @@ class PlayerAllOkTests(unittest.TestCase):
                 self.assertIsNone(self.gui._player_ready_after_round)
                 self.assertIn(detail, self.gui.lbl_p_status.options["text"])
                 self.gui.auto_ready_player_next_round.assert_not_called()
-                if cancelled:
-                    self.backend.validate_finalized_capture.assert_not_called()
+                self.backend.validate_finalized_capture.assert_not_called()
 
-    def test_all_ok_does_not_override_local_failure(self):
-        task = self.player(local_pass=False)
-        self.gui.follower.last_round_result = (task, "all ok")
-        self.gui.post_player_round(0, task, 1)
-        self.assertTrue(self.gui._player_validation_failed)
-        self.assertIn("invalid frames", self.gui.lbl_p_status.options["text"])
-        self.gui.auto_ready_player_next_round.assert_not_called()
-
-    def test_current_member_failure_blocks_even_when_full_round_all_ok(self):
+    def test_transient_member_problem_does_not_block_ready_when_full_round_all_ok(self):
         task = self.player()
         self.gui.follower.last_round_result = (task, "all ok")
         self.gui.tracker.latest_data["members"][1].update(name="qhao", problem="capture readback failed")
         self.gui.post_player_round(0, task, 1)
-        self.assertTrue(self.gui._player_validation_failed)
-        self.assertIn("qhao", self.gui.lbl_p_status.options["text"])
-        self.assertIn("capture readback failed", self.gui.lbl_p_status.options["text"])
-        self.gui.auto_ready_player_next_round.assert_not_called()
+        self.assertFalse(self.gui._player_validation_failed)
+        self.gui.auto_ready_player_next_round.assert_called_once()
 
     def test_generation_change_while_waiting_discards_old_ready(self):
         task = self.player()
@@ -130,18 +118,19 @@ class PlayerAllOkTests(unittest.TestCase):
         self.assertNotIn("PASS", self.gui.lbl_p_status.options["text"])
         self.backend.validate_finalized_capture.assert_not_called()
 
-    def test_new_unused_fix_recovers_without_changing_failed_round(self):
-        task = self.player()
-        self.gui.follower.last_round_result = (task, "RECORD AGAIN · qhao: failed")
-        self.gui.post_player_round(0, task, 1)
-        self.assertTrue(self.gui._player_validation_failed)
-        settings = dict(task_id=task + "-fix1", phase="idle")
-        self.assertTrue(self.gui.consider_player_round_recovery(settings))
-        self.assertFalse(self.gui._player_validation_failed)
-        self.assertIsNone(self.gui._player_ready_after_round)
-        self.assertEqual(self.gui.player_round_outcome(task)[0], "failed")
-        self.assertEqual(self.gui.player_blocking_room_error(settings["task_id"]), "")
-        self.backend.cleanup_all_odx.assert_not_called()
+    def test_new_unused_fix_recovers_on_idle_or_preparing_without_changing_failed_round(self):
+        for phase in ("idle", "preparing"):
+            with self.subTest(phase=phase):
+                task = self.player()
+                self.gui.follower.last_round_result = (task, "RECORD AGAIN · qhao: failed")
+                self.gui.post_player_round(0, task, 1)
+                self.assertTrue(self.gui._player_validation_failed)
+                settings = dict(task_id=task + "-fix1", phase=phase)
+                self.assertTrue(self.gui.consider_player_round_recovery(settings))
+                self.assertFalse(self.gui._player_validation_failed)
+                self.assertIsNone(self.gui._player_ready_after_round)
+                self.assertEqual(self.gui.player_round_outcome(task)[0], "failed")
+                self.backend.cleanup_all_odx.assert_not_called()
 
     def test_recovery_refuses_same_existing_or_busy_task(self):
         task = self.player()
@@ -156,41 +145,37 @@ class PlayerAllOkTests(unittest.TestCase):
         self.assertFalse(self.gui.consider_player_round_recovery(settings))
         self.assertTrue(self.gui._player_validation_failed)
 
-    def test_room_errors_show_exact_details_deduplicate_and_clear_current_notice(self):
+    def test_player_roster_does_not_popup_room_errors_and_respects_busy_state(self):
         self.gui.current_mode = "PLAYER"
         self.gui.p_slot_labels = [gui_fixture.Widget() for _ in range(4)]
         self.gui.overlay.show_room_error = Mock()
-        self.gui.overlay.clear_room_error = Mock()
         member = self.gui.tracker.latest_data["members"][1]
-        member.update(name="qhao", ready=True)
-        error = dict(task_id="round-01", player_id="p1", name="qhao", message="failed: callback readback >2 s; last 398 frames frozen >3 s")
+        member.update(name="qhao", ready=True, state="saving")
+        error = dict(task_id="round-01", player_id="p1", name="qhao", message="failed: callback readback >2 s")
         self.gui.tracker.latest_data["_round_errors"] = [error]
         members = self.gui.tracker.latest_data["members"]
         self.gui.update_player_roster(0, "host", members)
-        self.gui.update_player_roster(0, "host", members)
-        self.gui.overlay.show_room_error.assert_called_once()
-        self.assertEqual(self.gui.log.call_count, 1)
-        self.assertIn(error["message"], self.gui.lbl_p_status.options["text"])
-        self.assertIn("lỗi vòng trước", self.gui.p_slot_labels[1].options["text"])
-        self.assertEqual(self.gui.p_slot_labels[1].options["fg"], self.ns["ModernTheme"].ACCENT_RED)
-        self.gui.tracker.latest_data["_round_errors"] = []
-        self.gui.update_player_roster(0, "host", members)
-        self.gui.overlay.clear_room_error.assert_called_once()
+        self.gui.overlay.show_room_error.assert_not_called()
+        self.assertIn("Chờ", self.gui.p_slot_labels[1].options["text"])
         self.assertNotIn("lỗi", self.gui.p_slot_labels[1].options["text"])
+        member["state"] = "idle"
+        self.gui.update_player_roster(0, "host", members)
+        self.assertIn("Sẵn sàng", self.gui.p_slot_labels[1].options["text"])
         self.messages.showerror.assert_not_called()
 
-    def test_queued_ready_cannot_run_after_new_member_problem(self):
+    def test_queued_ready_allowed_with_transient_problem_but_blocked_when_session_active(self):
         self.gui.current_mode = "PLAYER"
         self.gui.player_connection_active = True
         self.gui.synced_settings_ready = Mock(return_value=True)
         self.gui.tracker.latest_data["members"][1]["problem"] = "capture stopped unexpectedly"
+        self.assertTrue(self.gui.player_ready_request_allowed(0, 0, "p1", 0))
+        self.gui.tracker.latest_data["current_session"] = {"task": "round-01"}
         self.assertFalse(self.gui.player_ready_request_allowed(0, 0, "p1", 0))
-        self.gui.auto_ready_player_next_round()
-        self.assertFalse(gui_fixture.DeferredThread.created)
 
-    def test_host_roster_shows_error_during_recording_without_modal_or_shutdown(self):
+    def test_host_roster_does_not_overwrite_recording_status_or_popup_errors(self):
         self.gui.slot_labels = [gui_fixture.Widget() for _ in range(4)]
         self.gui.is_recording = True
+        self.gui.lbl_host_status.config(text="● ĐANG QUAY [round-01]")
         self.gui.overlay.show_room_error = Mock()
         data = dict(host="host", members=[dict(player_id="host", name="Host", ready=True),
                     dict(player_id="p1", name="qhao", ready=True, problem="capture callback readback failed")])
@@ -199,11 +184,10 @@ class PlayerAllOkTests(unittest.TestCase):
         self.gui.start_host_room_tracking("ABC123")
         callback = self.backend.RoomTracker.call_args.kwargs["on_change_callback"]
         callback("ABC123", "host", data["members"])
-        self.assertIn("qhao", self.gui.lbl_host_status.options["text"])
-        self.assertIn("readback failed", self.gui.lbl_host_status.options["text"])
-        self.assertIn("LỖI", self.gui.slot_labels[1].options["text"])
-        self.gui.overlay.show_room_error.assert_called_once()
-        self.assertIs(self.backend.RoomTracker.call_args.kwargs["follower"], self.gui.follower)
+        self.assertEqual(self.gui.lbl_host_status.options["text"], "● ĐANG QUAY [round-01]")
+        self.assertIn("SẴN SÀNG", self.gui.slot_labels[1].options["text"])
+        self.assertNotIn("LỖI", self.gui.slot_labels[1].options["text"])
+        self.gui.overlay.show_room_error.assert_not_called()
         self.messages.showerror.assert_not_called()
         self.backend.cleanup_all_odx.assert_not_called()
 

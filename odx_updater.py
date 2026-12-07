@@ -40,7 +40,7 @@ def get_current_version_info():
             return value
     except (OSError, ValueError):
         pass
-    return {"version": "3.2.25", "version_code": 345, "min_odx_version": "0.5.1",
+    return {"version": "3.2.26", "version_code": 346, "min_odx_version": "0.5.1",
             "update_url": "", "download_url": ""}
 
 
@@ -69,6 +69,14 @@ def _validate_version_info(info):
     return info
 
 
+def _is_newer_version(current, candidate):
+    old_code, new_code = current.get("version_code", 0), candidate.get("version_code", 0)
+    if (isinstance(old_code, int) and not isinstance(old_code, bool) and old_code > 0
+            and isinstance(new_code, int) and not isinstance(new_code, bool) and new_code > 0):
+        return new_code > old_code
+    return parse_version_str(candidate.get("version", "0")) > parse_version_str(current.get("version", "0"))
+
+
 def check_for_updates(timeout=6):
     url = get_update_url()
     if not url:
@@ -83,9 +91,7 @@ def check_for_updates(timeout=6):
             raise ValueError("Thông tin cập nhật vượt quá dung lượng cho phép.")
         remote = _validate_version_info(json.loads(content.decode("utf-8-sig")))
         current = get_current_version_info()
-        old_code, new_code = current.get("version_code", 0), remote.get("version_code", 0)
-        has_update = (new_code > old_code) if isinstance(old_code, int) and old_code and new_code else (
-            parse_version_str(remote["version"]) > parse_version_str(current.get("version", "0")))
+        has_update = _is_newer_version(current, remote)
         return has_update, remote, None
     except (OSError, ValueError, TypeError, urllib.error.URLError) as exc:
         return False, None, f"Không thể kiểm tra cập nhật: {exc}"
@@ -204,7 +210,7 @@ def download_and_apply_update(download_url, on_progress=None, expected_sha256=No
             on_progress("Đang tải bản cập nhật...", 0)
         _download_archive(download_url, archive_path, on_progress, expected_sha256)
         version = _stage_archive(archive_path, stage / "payload", expected_version)
-        if parse_version_str(version["version"]) <= parse_version_str(get_current_version_info().get("version", "0")):
+        if not _is_newer_version(get_current_version_info(), version):
             raise ValueError("Gói cập nhật không mới hơn phiên bản hiện tại.")
         worker = stage / "update_worker.py"
         shutil.copy2(Path(__file__).resolve(), worker)
@@ -217,7 +223,7 @@ def download_and_apply_update(download_url, on_progress=None, expected_sha256=No
         return True, None
     except Exception as exc:
         if stage and stage.exists():
-            shutil.rmtree(stage)
+            shutil.rmtree(stage, ignore_errors=True)
         return False, f"Không thể chuẩn bị cập nhật: {exc}"
 
 
@@ -257,7 +263,14 @@ def _install_payload(base_dir, stage_dir):
             temporary = destination.with_name(destination.name + ".odx-update.tmp")
             try:
                 shutil.copy2(source, temporary)
-                os.replace(temporary, destination)
+                for attempt in range(5):
+                    try:
+                        os.replace(temporary, destination)
+                        break
+                    except PermissionError:
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.1)
             finally:
                 temporary.unlink(missing_ok=True)
             installed.append((destination, backup))
@@ -323,7 +336,7 @@ def _apply_worker(base, stage, parent_pid):
         return 1
     try:
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        subprocess.Popen([sys.executable, str(Path(base) / "odx_gui.py")], cwd=base,
+        subprocess.Popen([sys.executable, "-B", str(Path(base) / "odx_gui.py")], cwd=base,
                          close_fds=True, creationflags=flags)
     except Exception as exc:
         _write_status(base, "installed_restart_failed", f"Đã cài đặt; mở lại tool thủ công: {exc}")

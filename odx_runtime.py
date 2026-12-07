@@ -201,14 +201,36 @@ def _assign_to_job(proc):
             kernel.CloseHandle(handle)
 
 
+def _prune_exited_processes_locked():
+    """Drop finished subprocess handles so short-lived workers never leak."""
+    for pid, proc in list(_managed_processes.items()):
+        try:
+            if proc.poll() is not None:
+                _managed_processes.pop(pid, None)
+        except Exception:
+            _managed_processes.pop(pid, None)
+
+
 def register_managed_process(proc):
     """Own only this launched process tree; unrelated Odx/FFmpeg remain untouched."""
     if not isinstance(getattr(proc, "pid", None), int) or proc.pid <= 0:
         raise ValueError("A launched subprocess with a positive PID is required")
     with _process_lock:
+        _prune_exited_processes_locked()
         _managed_processes[proc.pid] = proc
         _assign_to_job(proc)
     return proc
+
+
+def unregister_managed_process(proc):
+    """Release a completed child process from tracking without killing anything."""
+    pid = getattr(proc, "pid", proc) if not isinstance(proc, int) else proc
+    if not isinstance(pid, int) or pid <= 0:
+        return
+    with _process_lock:
+        existing = _managed_processes.get(pid)
+        if existing is not None and (existing is proc or isinstance(proc, int) or existing.poll() is not None):
+            _managed_processes.pop(pid, None)
 
 
 def owns_pid(pid):

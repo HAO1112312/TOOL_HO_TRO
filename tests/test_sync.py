@@ -123,7 +123,8 @@ class SettingsTransportTests(unittest.TestCase):
         revision = self.server.publish({"task_id": "task-02", "target_duration": 240})
         self.assertEqual(self.server.applied_players(first["revision"]), set())
         self.assertFalse(self.client.acknowledge(first["revision"], "PLAYER_1"))
-        self.assertIn("409", self.client.last_error)
+        self.assertIn("409", self.client.last_ack_error or "")
+        self.assertIsNone(self.client.last_error)
         self.assertEqual(self.server.applied_players(revision), set())
         current = self.client.fetch()
         self.assertTrue(self.client.acknowledge(current["revision"], "PLAYER_1"))
@@ -297,6 +298,26 @@ class SettingsTransportTests(unittest.TestCase):
                         "http://127.0.0.1/?query=1", "file:///etc/passwd", "127.0.0.1:99999"):
             with self.subTest(address=address), self.assertRaises(ValueError):
                 self.client._endpoint(address)
+
+    def test_cached_discovered_address_skips_redundant_udp_broadcasts(self):
+        client = sync.PlayerSettingsClient("ABC123", "HOST_TEST", timeout=.4,
+                                          discovery_port=self.server.discovery_port,
+                                          discovery_address="127.0.0.1")
+        with patch.object(client, "discover", wraps=client.discover) as discover:
+            first = client.fetch()
+            self.assertIsNotNone(first)
+            self.assertEqual(discover.call_count, 1)
+            self.server.publish({"task_id": "task-02", "target_duration": 240})
+            second = client.fetch()
+            self.assertIsNotNone(second)
+            self.assertEqual(second["settings"]["task_id"], "task-02")
+            self.assertEqual(discover.call_count, 1)
+
+    def test_alphanumeric_sub_task_with_digit_is_accepted_while_letters_only_rejected(self):
+        for valid in ("01", "S07", "S-01", "sub_12"):
+            self.assertEqual(sync.validate_settings({"sub_task": valid})["sub_task"], valid)
+        with self.assertRaises(ValueError):
+            sync.validate_settings({"sub_task": "abc"})
 
 
 if __name__ == "__main__":

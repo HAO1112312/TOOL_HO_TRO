@@ -403,6 +403,7 @@ def validate_and_inspect_capture(target_path, is_room_mode=True, odx_root=None, 
         result = subprocess.run(
             [str(binary), "validate", str(target), "--json"], capture_output=True,
             text=True, encoding="utf-8-sig", errors="strict", timeout=remaining,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         issues = _native_report(result.stdout, str(target))
         errors = sum(issue["severity"] == "error" for issue in issues)
@@ -550,6 +551,9 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
         snapshot, problems = _capture_snapshot(target)
         identity = (os.path.normcase(os.path.abspath(target)), snapshot)
         now = time.monotonic()
+        if round_cancelled:
+            reason = pending_reason(saved, busy, round_cancelled, problems)
+            break
         if not saved or busy or problems:
             previous, stable_since = None, None
             audit_deadline, attempts, retry_at = None, 0, 0
@@ -599,6 +603,9 @@ def validate_finalized_capture(task_id, follower, *, odx_root=None, should_conti
                 continue
             saved, busy, round_cancelled = save_state()
             after, after_problems = _capture_snapshot(target)
+            if round_cancelled:
+                reason = pending_reason(saved, busy, round_cancelled, after_problems)
+                break
             if not saved or busy:
                 previous, stable_since = None, None
                 audit_deadline, attempts, retry_at = None, 0, 0

@@ -818,8 +818,8 @@ class ManagedAutomationTests(unittest.TestCase):
         source = Path(backend.__file__).read_text(encoding="utf-8-sig")
         tree = ast.parse(source)
         templates = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
-                     and isinstance(node.value, str) and ("::RootElement" in node.value or
-                          (("ODX_HOST_ROOM:" in node.value or "ODX_PLAYER_READY:" in node.value) and "Get-OwnedOdxMainWindow" in node.value))]
+                     and isinstance(node.value, str) and "function Get-OwnedOdxMainWindow" not in node.value
+                     and ("::RootElement" in node.value or "Get-OwnedOdxMainWindow" in node.value)]
         self.assertGreaterEqual(len(templates), 5)
         self.assertTrue(any('ODX_PLAYER_JOIN:' in code for code in templates))
         for code in templates:
@@ -838,8 +838,8 @@ class ManagedAutomationTests(unittest.TestCase):
     def test_scoped_templates_parse_without_executing_automation(self):
         tree = ast.parse(Path(backend.__file__).read_text(encoding="utf-8-sig"))
         templates = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
-                     and isinstance(node.value, str) and ("::RootElement" in node.value or
-                          (("ODX_HOST_ROOM:" in node.value or "ODX_PLAYER_READY:" in node.value) and "Get-OwnedOdxMainWindow" in node.value))]
+                     and isinstance(node.value, str) and "function Get-OwnedOdxMainWindow" not in node.value
+                     and ("::RootElement" in node.value or "Get-OwnedOdxMainWindow" in node.value)]
         with tempfile.TemporaryDirectory(prefix="odx-ps-parser-") as folder:
             for index, code in enumerate(templates):
                 path = Path(folder) / f"template-{index}.ps1"
@@ -1655,6 +1655,50 @@ class DesktopCaptureWorkerTests(unittest.TestCase):
                     backend._capture_test_result(self.context, "inspect", 2)
                 self.assertNotIn("private credential", str(error.exception))
                 self.assertNotIn("local source path", str(error.exception))
+
+
+class BackendHardeningRegressionTests(unittest.TestCase):
+    def test_live_log_armed_clears_stale_same_task_result_and_tracks_failed_kept_path(self):
+        follower = backend.LiveLogFollower()
+        follower.parse_line("task-01 done: kept in C:\\captures\\task-01; failed: audio silent")
+        self.assertEqual(follower.capture_path_for("task-01"), "C:\\captures\\task-01")
+        follower.parse_line("round task-01: cancelled")
+        self.assertEqual(follower.last_round_result, ("task-01", "cancelled"))
+        self.assertEqual(follower.get_round_outcome("task-01")[0], "cancelled")
+        follower.parse_line("armed for task-01")
+        self.assertIsNone(follower.last_round_result)
+        self.assertEqual(follower.get_round_outcome("task-01")[0], "pending")
+
+    def test_orchestrator_settings_loaded_dynamically_without_hardcoded_secret(self):
+        source = Path(backend.__file__).read_text(encoding="utf-8-sig")
+        self.assertNotIn("eyJ" + "hbGciOi", source)
+        with tempfile.TemporaryDirectory(prefix="odx-cfg-") as folder:
+            cfg = Path(folder) / "bin" / "odx-capture.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text(json.dumps({"orchestrator": "https://example.invalid", "access_key": "tok-123"}), encoding="utf-8-sig")
+            with patch.object(backend, "ODX_ROOT", folder), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("ODX_ORCHESTRATOR_URL", None)
+                os.environ.pop("ODX_ACCESS_KEY", None)
+                url, key = backend._load_odx_capture_settings()
+        self.assertEqual((url, key), ("https://example.invalid", "tok-123"))
+
+    def test_get_recording_start_time_supports_expected_custom_capture_path(self):
+        with tempfile.TemporaryDirectory(prefix="odx-custom-cap-") as folder:
+            odx_root = Path(folder) / "odx"
+            exe = odx_root / "bin" / "odx.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"")
+            cap_dir = Path(folder) / "custom_out" / "round-09"
+            cap_dir.mkdir(parents=True)
+            cmd = f'"{exe}" record --out "{cap_dir}" --grid-origin-qpc-ms 5000.0'
+            ps_reply = Mock(returncode=0, stdout=json.dumps([{"pid": 456, "path": str(exe), "command": cmd}]), stderr="")
+            with patch.object(backend, "ODX_ROOT", str(odx_root)), \
+                 patch.object(backend, "run_ps_script", return_value=ps_reply), \
+                 patch.object(backend._runtime, "owns_pid", return_value=True), \
+                 patch.object(backend, "_is_live_recorder_process", return_value=True), \
+                 patch.object(backend, "_query_performance_counter_ms", return_value=4500.0):
+                ts = backend.get_recording_start_time("round-09", expected_capture_path=str(cap_dir))
+        self.assertIsNotNone(ts)
 
 
 if __name__ == "__main__":

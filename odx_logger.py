@@ -131,11 +131,12 @@ def collect_system_telemetry():
         "python_version": platform.python_version(),
         "cpu_count": os.cpu_count(),
     }
-    # Thong so man hinh tren Windows
+    # Thong so man hinh tren Windows (khong goi SetProcessDPIAware giua chung khi Tk dang chay)
     try:
         import ctypes
-        user32 = ctypes.windll.user32
-        user32.SetProcessDPIAware()
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
         info["screen_width"] = user32.GetSystemMetrics(0)
         info["screen_height"] = user32.GetSystemMetrics(1)
     except Exception:
@@ -147,7 +148,7 @@ def collect_system_telemetry():
         info["odx_root"] = odx_root
         odx_json = os.path.join(odx_root, "bin", "odx-capture.json")
         if os.path.exists(odx_json):
-            with open(odx_json, "r", encoding="utf-8") as f:
+            with open(odx_json, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
                 info["odx_time_server"] = data.get("time_server")
                 info["odx_orchestrator"] = data.get("orchestrator")

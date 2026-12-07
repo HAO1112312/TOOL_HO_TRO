@@ -91,9 +91,11 @@ try {
         if ($odxFound) {
             foreach ($odxItem in @($odxFound)) {
                 # Zero-byte Store aliases are not an installed interpreter.
-                if ((Get-Item -LiteralPath $odxItem.Source).Length -gt 0) {
-                    $odxCandidates.Add($odxItem.Source)
-                }
+                try {
+                    if ((Get-Item -LiteralPath $odxItem.Source -ErrorAction Stop).Length -gt 0) {
+                        $odxCandidates.Add($odxItem.Source)
+                    }
+                } catch { }
             }
         }
     }

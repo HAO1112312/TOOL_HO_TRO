@@ -1,4 +1,4 @@
-"""Player readiness follows the completed audit, including delayed VM files.
+"""Player readiness follows Odx native ALL OK directly without local check-pass.
 
 The shared GUI fixture creates no Tk windows, Odx processes or network requests.
 """
@@ -15,7 +15,7 @@ else:
 class PlayerAuditWaitTests(unittest.TestCase):
     setUp = gui_fixture.GuiTests.setUp
 
-    def player(self, *, passed=True, error="", cancelled=False):
+    def player(self):
         self.gui.current_mode = self.gui.view_mode = "PLAYER"
         self.gui.player_connection_active = True
         self.gui._player_round_token = 1
@@ -26,43 +26,33 @@ class PlayerAuditWaitTests(unittest.TestCase):
         self.gui.is_validating = True
         self.gui.follower.last_round_result = ("round-02", "all ok")
         self.gui.auto_ready_player_next_round = Mock()
-        result = types.SimpleNamespace(
-            passed=passed, target="actual-capture/round-02", error=error,
-            cancelled=cancelled,
-        )
-        self.backend.validate_finalized_capture = Mock(return_value=result)
-        return result
+        self.backend.validate_finalized_capture = Mock(side_effect=AssertionError("check-pass removed"))
+        self.clock = 0.0
+        def sleep(seconds):
+            self.clock += seconds
+        self.ns["time"] = types.SimpleNamespace(monotonic=lambda: self.clock, sleep=sleep)
 
-    def test_finalized_audit_success_automatically_requests_ready(self):
+    def test_native_all_ok_automatically_requests_ready_without_check_pass(self):
         self.player()
         self.gui.post_player_round(0, "round-02", 1)
-        self.backend.validate_finalized_capture.assert_called_once()
+        self.backend.validate_finalized_capture.assert_not_called()
         self.assertFalse(self.gui.is_validating)
         self.assertFalse(self.gui._player_validation_failed)
         self.assertEqual(self.gui._player_ready_after_round, (0, 1, "round-02"))
         self.gui.auto_ready_player_next_round.assert_called_once()
-        self.assertIn("PASS", self.gui.lbl_p_status.options["text"])
+        self.assertIn("ODX ALL OK", self.gui.lbl_p_status.options["text"])
 
-    def test_crash_after_stop_preserves_audit_and_releases_reconnect_after_report(self):
+    def test_crash_after_stop_preserves_outcome_and_releases_reconnect(self):
         self.player()
-        self.gui._sync_required = True
-        host = Mock(instance_id="host-instance")
-        host.report_audit.return_value = True
-        self.gui._sync_client = host
-        self.gui._shared_audit_rounds = {"round-02": dict(
-            client=host, instance_id="host-instance", start_request_id="a" * 32, generation=0)}
-
         self.gui.player_odx_exited(0, 0xC0000005, "round-02", 1, False)
         self.assertEqual(self.gui._player_validation_token, (0, "round-02", 1))
         self.assertTrue(self.gui.is_validating)
         self.gui.post_player_round(0, "round-02", 1)
-        gui_fixture.DeferredThread.created[-1].run()
 
-        host.report_audit.assert_called_once_with("round-02", "a" * 32, "", True, "")
         self.assertFalse(self.gui.player_connection_active)
         self.assertFalse(self.gui.is_validating)
         self.assertIn("MỞ LẠI ODX", self.gui.btn_p_connect.options["text"])
-        self.assertIn("PASS", self.gui.lbl_p_status.options["text"])
+        self.assertIn("ALL OK", self.gui.lbl_p_status.options["text"])
         self.assertIn("0xC0000005", self.gui.lbl_p_status.options["text"])
         self.gui.auto_ready_player_next_round.assert_not_called()
         self.backend.cleanup_all_odx.assert_not_called()
@@ -88,65 +78,55 @@ class PlayerAuditWaitTests(unittest.TestCase):
         self.backend.validate_finalized_capture.assert_not_called()
         self.gui.auto_ready_player_next_round.assert_not_called()
 
-    def test_true_failure_keeps_ready_blocked_and_exposes_error(self):
-        detail = "raw/input_events.csv: malformed data"
-        self.player(passed=False, error=detail)
+    def test_native_failure_keeps_ready_blocked_and_allows_recheck(self):
+        self.player()
+        detail = "RECORD AGAIN · player: failed"
+        self.gui.follower.last_round_result = ("round-02", detail)
         self.gui.post_player_round(0, "round-02", 1)
         self.assertTrue(self.gui._player_validation_failed)
         self.assertFalse(self.gui.is_validating)
         self.gui.auto_ready_player_next_round.assert_not_called()
         self.assertEqual(self.gui._player_failed_audit, (0, "round-02", 1))
         self.assertIn(detail, self.gui.lbl_p_status.options["text"])
-        self.assertIn("KIỂM ĐỊNH LẠI", self.gui.btn_p_connect.options["text"])
+        self.assertIn("KIỂM TRA LẠI", self.gui.btn_p_connect.options["text"])
         self.backend.cleanup_all_odx.assert_not_called()
 
-    def test_cancelled_wait_cannot_latch_failure_or_advertise_pass(self):
-        self.player(passed=False, cancelled=True)
-        self.gui.finish_player_validation = Mock()
-        self.gui.post_player_round(0, "round-02", 1)
-        self.gui.finish_player_validation.assert_not_called()
-        self.gui.auto_ready_player_next_round.assert_not_called()
-        self.assertFalse(self.gui._player_validation_failed)
+    def test_stale_state_during_wait_cannot_latch_failure_or_ready(self):
+        for field, stale in (
+            ("_player_connection_generation", 1),
+            ("_player_round_token", 2),
+            ("_player_validation_token", (0, "different-task", 1)),
+            ("is_running", False),
+        ):
+            with self.subTest(field=field):
+                self.player()
+                self.gui.follower.last_round_result = ("round-02", "ok")
+                def mutate():
+                    setattr(self.gui, field, stale)
+                self.gui.follower.check_new_lines.side_effect = mutate
+                self.gui.finish_player_validation = Mock()
+                self.gui.post_player_round(0, "round-02", 1)
+                self.gui.finish_player_validation.assert_not_called()
+                self.gui.auto_ready_player_next_round.assert_not_called()
+                self.assertFalse(self.gui._player_validation_failed)
 
-    def test_helper_predicate_requires_current_connection_round_and_validation(self):
+    def test_new_round_during_wait_discards_old_success(self):
         self.player()
-        observations = []
-        def check_predicate(*args, **kwargs):
-            active = kwargs["should_continue"]
-            observations.append(active())
-            for field, stale, original in (
-                ("_player_connection_generation", 1, 0),
-                ("_player_round_token", 2, 1),
-                ("_player_validation_token", (0, "different-task", 1), (0, "round-02", 1)),
-                ("is_running", False, True),
-            ):
-                setattr(self.gui, field, stale)
-                observations.append(active())
-                setattr(self.gui, field, original)
-            return types.SimpleNamespace(passed=True, target="round-02", error="", cancelled=False)
-        self.backend.validate_finalized_capture.side_effect = check_predicate
-        self.gui.post_player_round(0, "round-02", 1)
-        self.assertEqual(observations, [True, False, False, False, False])
-
-    def test_new_round_during_audit_discards_old_success(self):
-        self.player()
-        def next_round(*args, **kwargs):
+        def next_round():
             self.gui._player_round_token = 2
             self.gui._player_validation_token = (0, "round-03", 2)
-            return types.SimpleNamespace(passed=True, target="round-02", error="", cancelled=False)
-        self.backend.validate_finalized_capture.side_effect = next_round
+        self.gui.follower.check_new_lines.side_effect = next_round
         self.gui.post_player_round(0, "round-02", 1)
         self.assertTrue(self.gui.is_validating)
         self.assertEqual(self.gui._player_validation_token, (0, "round-03", 2))
         self.assertIsNone(self.gui._player_ready_after_round)
         self.gui.auto_ready_player_next_round.assert_not_called()
 
-    def test_tool_close_during_audit_does_not_request_ready(self):
+    def test_tool_close_during_wait_does_not_request_ready(self):
         self.player()
-        def closed(*args, **kwargs):
+        def closed():
             self.gui.is_running = False
-            return types.SimpleNamespace(passed=True, target="round-02", error="", cancelled=False)
-        self.backend.validate_finalized_capture.side_effect = closed
+        self.gui.follower.check_new_lines.side_effect = closed
         self.gui.post_player_round(0, "round-02", 1)
         self.gui.auto_ready_player_next_round.assert_not_called()
         self.assertIsNone(self.gui._player_ready_after_round)
@@ -165,7 +145,7 @@ class PlayerAuditWaitTests(unittest.TestCase):
         self.assertFalse(self.gui.is_validating)
         self.gui.auto_ready_player_next_round.assert_called_once()
 
-    def test_worker_waits_for_queued_ui_state_before_auditing(self):
+    def test_worker_waits_for_queued_ui_state_before_waiting_all_ok(self):
         self.player()
         self.gui._ui_thread_id = -1
         self.gui.is_validating = False
@@ -188,8 +168,9 @@ class PlayerAuditWaitTests(unittest.TestCase):
         self.assertEqual(self.gui._player_validation_token, (0, "round-03", 2))
         self.assertFalse(gui_fixture.DeferredThread.created)
 
-    def test_recheck_button_revalidates_without_reconnecting_or_closing_odx(self):
-        self.player(passed=False, error="temporary disk lock")
+    def test_recheck_button_rechecks_all_ok_without_reconnecting_or_closing_odx(self):
+        self.player()
+        self.gui.follower.last_round_result = ("round-02", "RECORD AGAIN · temporary")
         self.gui.post_player_round(0, "round-02", 1)
         self.assertTrue(self.gui._player_validation_failed)
         self.gui.player_start_connection()
@@ -201,15 +182,15 @@ class PlayerAuditWaitTests(unittest.TestCase):
         self.gui.follower.reset_to_end.assert_not_called()
         self.backend.cleanup_all_odx.assert_not_called()
         self.assertEqual(len(gui_fixture.DeferredThread.created), 1)
-        self.backend.validate_finalized_capture.return_value = types.SimpleNamespace(
-            passed=True, target="actual-capture/round-02", error="", cancelled=False)
+        self.gui.follower.last_round_result = ("round-02", "all ok")
         gui_fixture.DeferredThread.created[0].run()
         self.assertFalse(self.gui._player_validation_failed)
         self.assertIsNone(self.gui._player_failed_audit)
         self.gui.auto_ready_player_next_round.assert_called_once()
 
     def test_unsuccessful_recheck_still_blocks_ready(self):
-        self.player(passed=False, error="invalid capture")
+        self.player()
+        self.gui.follower.last_round_result = ("round-02", "RECORD AGAIN · failed")
         self.gui.post_player_round(0, "round-02", 1)
         self.gui.player_start_connection()
         gui_fixture.DeferredThread.created[0].run()

@@ -125,6 +125,7 @@ class OdxAutoPilotGUI:
         self._player_validation_failed = False
         self._player_failed_audit = None
         self._player_ready_after_round = None
+        self._player_ready_confirmed_round = None
         self.ui_queue = queue.Queue()
         self._ui_thread_id = threading.get_ident()
         self.hotkeys_ready = False
@@ -135,6 +136,10 @@ class OdxAutoPilotGUI:
         self._hotkey_refresh_target = None
         self._hotkey_refresh_generation = 0
         self._hotkey_refresh_retry_at = 0
+        self._hotkey_last_verified_at = 0.0
+        self._debounce_task_after = None
+        self._debounce_full_task_after = None
+        self._debounce_player_after = None
         self._closing = False
         self._action_lock = threading.RLock()
         self._start_command_sent = False
@@ -180,6 +185,10 @@ class OdxAutoPilotGUI:
         self.cfg_file = os.path.join(be.TOOL_DIR, "autopilot_config.json")
         self.prog_file = os.path.join(be.TOOL_DIR, "autopilot_progress.json")
         self.config = self.load_config()
+        if initial_mode is None:
+            saved_role = str(self.config.get("role", "host")).strip().lower()
+            self.current_mode = "PLAYER" if saved_role == "player" else "HOST"
+            self.view_mode = self.current_mode
         self.task_id_override = self.config.get("task_id_override") or None
         self.progress = self.load_progress()
 
@@ -226,7 +235,7 @@ class OdxAutoPilotGUI:
         }
         if os.path.exists(self.cfg_file):
             try:
-                with open(self.cfg_file, "r", encoding="utf-8") as f:
+                with open(self.cfg_file, "r", encoding="utf-8-sig") as f:
                     data = json.load(f)
                     if "batches" not in data:
                         old_p = data.get("prefix") or data.get("task_prefix")
@@ -253,7 +262,7 @@ class OdxAutoPilotGUI:
         try:
             fd, temporary_path = tempfile.mkstemp(prefix=".autopilot-", suffix=".tmp", dir=be.TOOL_DIR)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(self.config, f, indent=2)
+                json.dump(self.config, f, ensure_ascii=False, indent=2)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(temporary_path, self.cfg_file)
@@ -295,7 +304,7 @@ class OdxAutoPilotGUI:
         try:
             if not os.path.isfile(self.prog_file):
                 return {"schema": 1, "batches": {}}
-            with open(self.prog_file, "r", encoding="utf-8") as stream:
+            with open(self.prog_file, "r", encoding="utf-8-sig") as stream:
                 progress = json.load(stream)
             if not isinstance(progress.get("batches"), dict):
                 raise ValueError("Nhật ký tiến độ không có danh sách batch hợp lệ")
@@ -434,12 +443,12 @@ class OdxAutoPilotGUI:
         )
         self.btn_nav_player.pack(side="left", padx=6)
 
+        # Keep btn_nav_audit off the main bar; automatic check-pass is disabled.
         self.btn_nav_audit = tk.Button(
             nav_bar, text="🔍 KIỂM ĐỊNH CAPTURE", font=("Segoe UI", 10, "bold"),
             relief="flat", cursor="hand2", padx=16, pady=6,
             command=lambda: self.switch_mode("AUDIT")
         )
-        self.btn_nav_audit.pack(side="left", padx=6)
 
         # 3. Bottom Quick Action Bar (Packed to BOTTOM first to guarantee 100% visibility)
         bottom_bar = tk.Frame(self.root, bg=ModernTheme.BG_DARK)
@@ -596,7 +605,8 @@ class OdxAutoPilotGUI:
             self.combo_batch.set(self.batch_list[0])
         self.combo_batch.pack(side="left", padx=6)
         self.combo_batch.bind("<<ComboboxSelected>>", self.on_batch_selected)
-        self.combo_batch.bind("<KeyRelease>", self.update_task_id_preview)
+        self.combo_batch.bind("<KeyRelease>", self._schedule_task_preview)
+        self.combo_batch.bind("<FocusOut>", self.update_task_id_preview)
 
         btn_add_b = tk.Button(
             t_row1, text="➕ Thêm Batch", font=("Segoe UI", 8, "bold"),
@@ -629,25 +639,28 @@ class OdxAutoPilotGUI:
         self.ent_subtask = tk.Entry(t_row2, font=("Consolas", 10), width=9, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
         self.ent_subtask.insert(0, str(self.config.get("sub_task", "01")))
         self.ent_subtask.pack(side="left", padx=4)
-        self.ent_subtask.bind("<KeyRelease>", self.update_task_id_preview)
+        self.ent_subtask.bind("<KeyRelease>", self._schedule_task_preview)
+        self.ent_subtask.bind("<FocusOut>", self.update_task_id_preview)
         self.setup_entry_clipboard(self.ent_subtask)
 
         tk.Label(t_row2, text="Số:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(6, 2))
         self.ent_start_num = tk.Entry(t_row2, font=("Consolas", 10), width=4, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
         self.ent_start_num.insert(0, str(self.config.get("start_num", 1)))
         self.ent_start_num.pack(side="left", padx=3)
-        self.ent_start_num.bind("<KeyRelease>", self.update_task_id_preview)
+        self.ent_start_num.bind("<KeyRelease>", self._schedule_task_preview)
+        self.ent_start_num.bind("<FocusOut>", self.update_task_id_preview)
 
         tk.Label(t_row2, text="Tổng:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(6, 2))
         self.ent_total = tk.Entry(t_row2, font=("Consolas", 10), width=4, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
         self.ent_total.insert(0, str(self.config.get("total_tasks", 15)))
         self.ent_total.pack(side="left", padx=3)
-        self.ent_total.bind("<KeyRelease>", self.save_current_task_config)
+        self.ent_total.bind("<FocusOut>", self.save_current_task_config)
 
         tk.Label(t_row2, text="Mã Task đầy đủ:", font=("Segoe UI", 9, "bold"), fg=ModernTheme.ACCENT_GREEN, bg=ModernTheme.BG_CARD).pack(side="left", padx=(8, 2))
         self.ent_full_task = tk.Entry(t_row2, font=("Consolas", 10, "bold"), width=15, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.ACCENT_GREEN, relief="flat")
         self.ent_full_task.pack(side="left", fill="x", expand=True, padx=3)
-        self.ent_full_task.bind("<KeyRelease>", self.on_full_task_manual_edit)
+        self.ent_full_task.bind("<KeyRelease>", self._schedule_full_task_edit)
+        self.ent_full_task.bind("<FocusOut>", self.on_full_task_manual_edit)
         self.setup_entry_clipboard(self.ent_full_task)
 
         self.btn_inject_task = tk.Button(
@@ -820,7 +833,7 @@ class OdxAutoPilotGUI:
         self.ent_p_id = tk.Entry(p_row2, font=("Consolas", 10), width=12, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
         self.ent_p_id.insert(0, self.config.get("player_id", "hao"))
         self.ent_p_id.pack(side="left", padx=6)
-        self.ent_p_id.bind("<KeyRelease>", lambda e: self.on_player_info_change())
+        self.ent_p_id.bind("<KeyRelease>", self._schedule_player_info_change)
         self.ent_p_id.bind("<FocusOut>", lambda e: self.on_player_info_change())
         self.setup_entry_clipboard(self.ent_p_id)
 
@@ -828,7 +841,7 @@ class OdxAutoPilotGUI:
         self.ent_p_name = tk.Entry(p_row2, font=("Consolas", 10), width=14, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
         self.ent_p_name.insert(0, self.config.get("player_name", "Hao"))
         self.ent_p_name.pack(side="left", padx=6)
-        self.ent_p_name.bind("<KeyRelease>", lambda e: self.on_player_info_change())
+        self.ent_p_name.bind("<KeyRelease>", self._schedule_player_info_change)
         self.ent_p_name.bind("<FocusOut>", lambda e: self.on_player_info_change())
         self.setup_entry_clipboard(self.ent_p_name)
 
@@ -935,6 +948,9 @@ class OdxAutoPilotGUI:
                 self.tracker = None
         if mode in ("HOST", "PLAYER"):
             self.current_mode = mode
+            if self.config.get("role") != mode.lower():
+                self.config["role"] = mode.lower()
+                self.save_config()
         self.view_mode = mode
         self.tab_host.pack_forget()
         self.tab_player.pack_forget()
@@ -978,9 +994,18 @@ class OdxAutoPilotGUI:
                 self.log(f"Lỗi cập nhật giao diện: {exc}", "ERROR")
             if not self.is_running:
                 return
+        inserted = False
         while not self.log_queue.empty():
             line = self.log_queue.get_nowait()
             self.txt_log.insert("end", line + "\n")
+            inserted = True
+        if inserted:
+            try:
+                line_count = int(self.txt_log.index("end-1c").split(".")[0])
+                if line_count > 2000:
+                    self.txt_log.delete("1.0", f"{line_count - 1800}.0")
+            except Exception:
+                pass
             self.txt_log.see("end")
         if self.is_running:
             self.root.after(100, self.poll_log_queue)
@@ -1146,7 +1171,7 @@ class OdxAutoPilotGUI:
             ("ent_round_seconds", "round_duration_seconds", 240, 1, 3600),
             ("ent_random_spread", "random_offset_seconds", 5, 0, 60),
             ("ent_cooldown_seconds", "cooldown_between_rounds_seconds", 12, 0, 600),
-            ("ent_target_players", "target_players", 4, 1, 4),
+            ("ent_target_players", "target_players", 4, 1, 16),
         ):
             widget = getattr(self, widget_name, None)
             value = int(widget.get() if widget is not None else self.config.get(key, default))
@@ -1318,7 +1343,7 @@ class OdxAutoPilotGUI:
 
     def expected_players(self):
         """Configured minimum, including Host; all joined Players still count."""
-        return max(1, min(4, int(self.config.get("target_players", 4))))
+        return max(1, min(16, int(self.config.get("target_players", 4))))
 
     def room_expected_players(self, members=None):
         from odx_backend import effective_room_size
@@ -1416,9 +1441,10 @@ class OdxAutoPilotGUI:
             game_selection=self.selected_game(), record_audio=True,
             action_prompt_enabled=bool(self.config.get("action_prompt_enabled", True)),
             action_prompt_at_seconds=self.action_prompt_at(task),
-            task_id=task, target_duration=self.round_target_duration(task), current_batch=self.combo_batch.get(),
-            sub_task=self.ent_subtask.get(), start_num=int(self.ent_start_num.get()),
-            total_tasks=int(self.ent_total.get()), auto_increment=bool(self.var_autoincrement.get()),
+            task_id=task, target_duration=self.round_target_duration(task),
+            current_batch=self.combo_batch.get().strip(),
+            sub_task=self.ent_subtask.get().strip(), start_num=int(self.ent_start_num.get().strip()),
+            total_tasks=int(self.ent_total.get().strip()), auto_increment=bool(self.var_autoincrement.get()),
             phase=self.shared_phase(), round_start_epoch=self._round_start_epoch,
             start_request_id=getattr(self, "_sync_start_nonce", None),
             base_task_id=self.original_task_before_abort or task,
@@ -1497,7 +1523,7 @@ class OdxAutoPilotGUI:
                 or self.current_mode != "PLAYER" or client is not self._sync_client):
             return
         self._sync_polling = False
-        if client.last_error:
+        if envelope is None and client.last_error:
             self.lbl_player_sync.config(text="Chưa đồng bộ Host: kiểm tra IP Host và kết nối mạng.", fg=ModernTheme.ACCENT_AMBER)
             return
         if envelope is not None:
@@ -1541,13 +1567,17 @@ class OdxAutoPilotGUI:
         shared = self._shared_settings
         task = shared.get("task_id")
         active_local = task and (self.follower.current_recording == task or self.follower.last_armed == task)
+        already_ready_here = (
+            getattr(self, "_player_ready_confirmed_round", None) == (generation, self._player_round_token)
+            and self._player_is_currently_ready_on_tracker()
+        )
         if task and shared.get("phase", "idle") in ("idle", "preparing", "countdown") and not active_local:
             exists, path = be.is_task_already_recorded(task)
             if exists:
                 self.lbl_player_sync.config(text=f"CHẶN TASK [{task}]: đã có trên Player hoặc chưa kiểm tra được thư mục.", fg=ModernTheme.ACCENT_RED)
                 # Completed-round readiness is separate from permission to
                 # acknowledge/start this exact folder again.
-                if envelope is not None:
+                if envelope is not None and not already_ready_here and shared.get("phase") != "preparing":
                     self.root.after(0, self.auto_ready_player_next_round)
                 return
         if revision is not None:
@@ -1555,8 +1585,20 @@ class OdxAutoPilotGUI:
             threading.Thread(target=client.acknowledge, args=(revision, player_id), daemon=True).start()
         prefix = "[TEST màn hình] " if self.capture_test_mode() else ""
         self.lbl_player_sync.config(text=prefix + f"Đã đồng bộ Host · {self.selected_game_name()} · Ghi âm tự bật", fg=ModernTheme.ACCENT_GREEN)
-        if envelope is not None:
+        if envelope is not None and not already_ready_here and shared.get("phase") != "preparing":
             self.root.after(0, self.auto_ready_player_next_round)
+
+    def _player_is_currently_ready_on_tracker(self):
+        data = getattr(getattr(self, "tracker", None), "latest_data", None)
+        if not isinstance(data, dict) or data.get("current_session"):
+            return False
+        pid = str(self.config.get("player_id", "")).strip()
+        if not pid:
+            return False
+        for idx, member in enumerate(data.get("members", [])):
+            if isinstance(member, dict) and str(member.get("player_id", "")).strip() == pid:
+                return self.current_member_ready(member, data.get("host"), idx)
+        return False
 
     def synced_settings_ready(self, *, allow_finished_task=False):
         if not getattr(self, "_sync_required", False):
@@ -1626,7 +1668,8 @@ class OdxAutoPilotGUI:
         if (getattr(self.follower, "current_recording", None)
                 or getattr(self.follower, "last_armed", None)):
             return False
-        if self.player_blocking_room_error():
+        tracker_data = getattr(getattr(self, "tracker", None), "latest_data", None)
+        if isinstance(tracker_data, dict) and tracker_data.get("current_session"):
             return False
         if not self.synced_settings_ready(allow_finished_task=True):
             return False
@@ -1677,13 +1720,33 @@ class OdxAutoPilotGUI:
             while self.is_running:
                 game = self.selected_game_running()
                 self.post_ui(self.badge_game.config, text="Game: [ĐANG CHẠY]" if game else "Game: [CHƯA MỞ]")
-                if self.odx_opened and self.current_mode == "HOST" and time.time() - getattr(self, "odx_launch_time", 0) > 10 and not be.find_odx_window():
-                    if not self.operation_busy():
-                        self.post_ui(self.reset_host_to_unopened_state)
-                    else:
-                        self.log("Không tìm thấy cửa sổ Odx khi đang xử lý; giữ trạng thái để tránh mất dữ liệu.", "WARN")
+                if self.odx_opened and self.current_mode == "HOST":
+                    host_proc = getattr(self, "_host_process", None)
+                    exit_code = host_proc.poll() if host_proc is not None else None
+                    if exit_code is not None and not be.find_odx_window():
+                        self.post_ui(self.host_odx_exited, exit_code)
+                    elif time.monotonic() - getattr(self, "odx_launch_time", 0) > 10 and not be.find_odx_window():
+                        if not self.operation_busy():
+                            self.post_ui(self.reset_host_to_unopened_state)
+                        else:
+                            self.log("Không tìm thấy cửa sổ Odx khi đang xử lý; giữ trạng thái để tránh mất dữ liệu.", "WARN")
                 time.sleep(3)
         threading.Thread(target=_check_loop, daemon=True).start()
+
+    def host_odx_exited(self, exit_code):
+        if not self.is_running or self.current_mode != "HOST" or not self.odx_opened:
+            return
+        detail = f"Odx đã thoát trên Host (mã 0x{exit_code & 0xffffffff:08X})"
+        self.log(detail, "ERROR")
+        self._transition_token += 1
+        self._host_process = None
+        self.is_stopping = False
+        self.is_validating = False
+        self.is_recording = False
+        self.is_counting_down = False
+        self.reset_host_to_unopened_state()
+        if hasattr(self, "lbl_host_status"):
+            self.lbl_host_status.config(text=f"{detail} - HÃY MỞ LẠI ODX CAPTURE", fg=ModernTheme.ACCENT_RED)
 
     # ==================================================================
     # HOST CONTROLLER WORKFLOW
@@ -1699,8 +1762,8 @@ class OdxAutoPilotGUI:
         if hasattr(self, "ent_total"):
             self.ent_total.delete(0, "end")
             self.ent_total.insert(0, "15")
-        if hasattr(self, "var_auto_inc"):
-            self.var_auto_inc.set(True)
+        if hasattr(self, "var_autoincrement"):
+            self.var_autoincrement.set(True)
 
         self.sub_task = "01"
         self.start_num = 1
@@ -1816,6 +1879,42 @@ class OdxAutoPilotGUI:
         if self.valid_task_id(tid) and self.odx_opened and self.current_mode == "HOST" and self.owned_odx_window():
             be.set_task_box(tid)
 
+    def _schedule_task_preview(self, event=None):
+        if self._debounce_task_after is not None:
+            try:
+                self.root.after_cancel(self._debounce_task_after)
+            except Exception:
+                pass
+        self._debounce_task_after = self.root.after(250, self._run_debounced_task_preview)
+
+    def _run_debounced_task_preview(self):
+        self._debounce_task_after = None
+        self.update_task_id_preview(event=True)
+
+    def _schedule_full_task_edit(self, event=None):
+        if self._debounce_full_task_after is not None:
+            try:
+                self.root.after_cancel(self._debounce_full_task_after)
+            except Exception:
+                pass
+        self._debounce_full_task_after = self.root.after(250, self._run_debounced_full_task_edit)
+
+    def _run_debounced_full_task_edit(self):
+        self._debounce_full_task_after = None
+        self.on_full_task_manual_edit()
+
+    def _schedule_player_info_change(self, event=None):
+        if self._debounce_player_after is not None:
+            try:
+                self.root.after_cancel(self._debounce_player_after)
+            except Exception:
+                pass
+        self._debounce_player_after = self.root.after(300, self._run_debounced_player_info_change)
+
+    def _run_debounced_player_info_change(self):
+        self._debounce_player_after = None
+        self.on_player_info_change()
+
     def on_full_task_manual_edit(self, event=None):
         if self.operation_busy():
             return
@@ -1826,9 +1925,10 @@ class OdxAutoPilotGUI:
             if not self.valid_task_id(custom_id):
                 self.lbl_task_display.config(text="Mã Task chứa ký tự không hợp lệ", fg="#EF4444")
                 return
-            be.set_clipboard(custom_id)
             if self.odx_opened and self.current_mode == "HOST" and self.owned_odx_window():
                 be.set_task_box(custom_id)
+            else:
+                be.set_clipboard(custom_id)
             exists, exist_path = be.is_task_already_recorded(custom_id)
             if hasattr(self, "lbl_task_display"):
                 if exists:
@@ -1947,7 +2047,7 @@ class OdxAutoPilotGUI:
     def unlock_host_controls(self):
         """Mở khóa điều khiển sau khi đã xác nhận mã phòng thật của Odx."""
         self.odx_opened = True
-        self.odx_launch_time = time.time()
+        self.odx_launch_time = time.monotonic()
         if hasattr(self, "btn_open_odx"):
             self.btn_open_odx.config(
                 text=f"✓ Room {self.room_code}", bg="#059669", activebackground="#047857", state="normal"
@@ -2201,37 +2301,30 @@ class OdxAutoPilotGUI:
             self.tracker.stop()
 
         def _on_roster_update(rc, host_id, members):
-            snapshot = dict(getattr(self.tracker, "latest_data", None) or {"members": members})
             def _update():
                 try:
-                    errors = self.report_room_errors(snapshot)
                     ready_cnt = sum(self.current_member_ready(m, host_id, idx) for idx, m in enumerate(members))
                     expected = self.room_expected_players(members)
-                    all_ready = (ready_cnt == expected and
-                                 self.tracker.is_all_ready(expected=self.expected_players()))
 
                     # Update UI labels
-                    for idx in range(4):
+                    for idx in range(len(self.slot_labels)):
                         if idx < len(members):
                             m = members[idx]
                             pname = str(m.get("name") or m.get("player_id"))
                             is_h = (str(m.get("player_id")) == str(host_id) or (idx == 0 and not host_id))
                             tag = "[H] " if is_h else ""
-                            problem = self.current_member_problem(m)
-                            previous_error = any(item.get("task_id") and item.get("player_id") == str(m.get("player_id")) for item in errors)
                             ready = self.current_member_ready(m, host_id, idx)
-                            st = "LỖI" if problem else "Sẵn sàng · lỗi vòng trước" if ready and previous_error else "Lỗi vòng trước" if previous_error else "✓ SẴN SÀNG" if ready else ".. Đang chờ"
-                            col = ModernTheme.ACCENT_RED if problem or previous_error else ModernTheme.ACCENT_GREEN if ready else ModernTheme.ACCENT_AMBER
+                            st = "✓ SẴN SÀNG" if ready else ".. Đang chờ"
+                            col = ModernTheme.ACCENT_GREEN if ready else ModernTheme.ACCENT_AMBER
                             self.slot_labels[idx].config(text=f"{tag}{pname}: {st}", fg=col)
                         else:
                             self.slot_labels[idx].config(text=f"Slot {idx+1}: Trống...", fg=ModernTheme.TEXT_MUTED)
 
-                    if errors:
-                        if not self.is_stopping:
-                            self.lbl_host_status.config(text="ODX BÁO LỖI: " + self.describe_room_errors(errors), fg=ModernTheme.ACCENT_RED)
-                        return
                     if self.operation_busy() or self.is_in_cooldown or self.abort_state:
                         return
+                    tracker_ready = (self.tracker.is_all_ready(expected=self.expected_players())
+                                     if self.tracker and callable(getattr(self.tracker, "is_all_ready", None)) else True)
+                    all_ready = ready_cnt == expected and tracker_ready
                     if all_ready:
                         self.lbl_host_status.config(text=f"ĐỦ {expected}/{expected} NGƯỜI SẴN SÀNG - F10 ĐỂ BẮT ĐẦU", fg=ModernTheme.ACCENT_GREEN)
                     else:
@@ -2312,16 +2405,6 @@ class OdxAutoPilotGUI:
             roster = self.start_roster_identity(room_data)
         except ValueError as exc:
             self.log(str(exc), "WARN")
-            return
-        current_errors = [dict(task_id="", player_id=str(member.get("player_id") or ""),
-                               name=str(member.get("name") or member.get("player_id") or "Odx"),
-                               message=self.current_member_problem(member))
-                          for member in members if self.current_member_problem(member)]
-        if current_errors:
-            self.report_room_errors(room_data)
-            detail = self.describe_room_errors(current_errors)
-            self.lbl_host_status.config(text="CHƯA CHO QUAY: " + detail, fg=ModernTheme.ACCENT_RED)
-            self.log("Chặn bắt đầu vì Odx báo lỗi thành viên: " + detail, "ERROR")
             return
         if room_data.get("current_session"):
             detail = "Odx đang xử lý round trước"
@@ -2452,11 +2535,6 @@ class OdxAutoPilotGUI:
                 raise RuntimeError("Trạng thái phòng thay đổi trong lúc chuẩn bị; chưa phát lệnh quay.")
             if (self.tracker.latest_data or {}).get("current_session"):
                 raise RuntimeError("Phòng vẫn đang xử lý round trước; chưa phát lệnh quay.")
-            problems = [(member.get("name") or member.get("player_id"), self.current_member_problem(member))
-                        for member in (self.tracker.latest_data or {}).get("members", [])
-                        if self.current_member_problem(member)]
-            if problems:
-                raise RuntimeError("Odx báo lỗi thành viên: " + "; ".join(f"{name}: {detail}" for name, detail in problems))
             if not self.ensure_host_hotkey_priority():
                 raise RuntimeError("Chưa xác nhận quyền xử lý F10 trước Odx; chưa phát lệnh quay.")
             with self._action_lock:
@@ -2496,13 +2574,27 @@ class OdxAutoPilotGUI:
         self.show_abort_choices()
         self.log(f"CHẶN QUAY TRÙNG [{task_id}]: {path}. Chưa gửi F10; dữ liệu cũ được giữ nguyên.", "WARN")
 
+    def _get_recording_start(self, task_id):
+        path_for = getattr(self.follower, "capture_path_for", None)
+        expected_path = path_for(task_id) if callable(path_for) else None
+        if expected_path:
+            try:
+                return be.get_recording_start_time(task_id, expected_capture_path=expected_path)
+            except TypeError:
+                return be.get_recording_start_time(task_id)
+        return be.get_recording_start_time(task_id)
+
     def watch_start(self, token, task_id):
         deadline = time.monotonic() + 25
         error = "Chưa xác định được mốc bắt đầu ghi thật của Odx."
         while self.is_running and token == self._transition_token and time.monotonic() < deadline:
+            host_proc = getattr(self, "_host_process", None)
+            if host_proc is not None and host_proc.poll() is not None and not self.owned_odx_window():
+                error = f"Odx đã thoát trên Host (mã 0x{host_proc.poll() & 0xffffffff:08X})."
+                break
             self.follower.check_new_lines()
             if self.follower.current_recording == task_id:
-                started_at = be.get_recording_start_time(task_id)
+                started_at = self._get_recording_start(task_id)
                 if started_at is not None:
                     self.post_ui(self.finish_start, token, task_id, True, "", True, started_at)
                     return
@@ -2554,7 +2646,8 @@ class OdxAutoPilotGUI:
             self.cancel_prepared_host_stop()
         self._round_test_mode = bool(getattr(self, "_room_test_mode", False))
         anchor = time.monotonic() if started_at is None else float(started_at)
-        self._round_start_epoch = time.time() + anchor - time.monotonic()
+        if self._round_start_epoch is None or self._scheduled_start_at != anchor:
+            self._round_start_epoch = time.time() + anchor - time.monotonic()
         self.active_task_id = task_id
         self.plan_action_prompt(task_id)
         self.task_id_override = task_id
@@ -2932,30 +3025,36 @@ class OdxAutoPilotGUI:
             time.sleep(.2)
         return False, "Phiên kiểm định đã kết thúc."
 
+    def _read_saved_duration(self, task_id):
+        try:
+            from odx_validation import capture_duration_seconds
+            path_for = getattr(self.follower, "capture_path_for", None)
+            target = path_for(task_id) if callable(path_for) else None
+            if not target:
+                target = os.path.join(be.ODX_ROOT, "data", "captures", str(task_id))
+            return capture_duration_seconds(target)
+        except Exception:
+            return None
+
     def run_post_capture_validation(self, task_id, token=None):
+        """Chờ Odx xác nhận ALL OK cho round; không chạy check-pass tự động."""
         if token is None:
             token = self._transition_token
-        is_pass, all_ok, error = False, False, None
+        all_ok, error = False, None
         duration_seconds = None
         try:
-            audit = be.validate_finalized_capture(
-                task_id, self.follower,
-                should_continue=lambda: self.is_running and token == self._transition_token,
-                on_message=lambda line: self.log(line, "AUDIT"))
-            if audit.cancelled or not self.is_running or token != self._transition_token:
-                return
-            is_pass, error = audit.passed, audit.error or None
-            duration_seconds = getattr(audit, "duration_seconds", None)
             deadline = time.monotonic() + 120
-            # A local FAIL is already final for this attempt. Report it now;
-            # waiting for room ALL OK cannot make the failed files pass.
-            while is_pass and self.is_running and token == self._transition_token and time.monotonic() < deadline:
+            while self.is_running and token == self._transition_token and time.monotonic() < deadline:
+                host_proc = getattr(self, "_host_process", None)
+                if host_proc is not None and host_proc.poll() is not None and not self.owned_odx_window():
+                    error = f"Odx đã thoát trên Host (mã 0x{host_proc.poll() & 0xffffffff:08X}); chưa nhận ALL OK."
+                    break
                 self.follower.check_new_lines()
                 result = self.follower.last_round_result
                 outcome = getattr(self.follower, "get_round_outcome", None)
                 state, detail = outcome(task_id) if callable(outcome) else ("pending", "")
                 if state in ("failed", "cancelled"):
-                    error = detail or "Odx yêu cầu quay lại round; chưa nhận ALL OK."
+                    error = detail or "Odx chưa xác nhận ALL OK cho round này."
                     break
                 if (state == "all_ok" or (not callable(outcome) and
                         (self.follower.last_all_ok == task_id or (result and result[0] == task_id
@@ -2966,12 +3065,15 @@ class OdxAutoPilotGUI:
                     error = str(result[1])
                     break
                 time.sleep(0.2)
-            if is_pass and all_ok and not error:
-                team_passed, team_error = self.wait_player_audits(task_id, token)
-                if not team_passed:
-                    is_pass, error = False, team_error
+            if not self.is_running or token != self._transition_token:
+                return
+            if all_ok:
+                duration_seconds = self._read_saved_duration(task_id)
+            elif not error:
+                error = "Hết 120s chờ Odx xác nhận ALL OK cho round này."
         except Exception as exc:
             error = str(exc)
+        is_pass = bool(all_ok and not error)
         if duration_seconds is None:
             self.post_ui(self.finish_validation, token, task_id, is_pass, all_ok, error)
         else:
@@ -2987,11 +3089,11 @@ class OdxAutoPilotGUI:
             self.log(f"Thời lượng video Odx đã lưu [{task_id}]: {duration_seconds:.3f}s.", "RECORD")
         self.is_validating = False
         self.set_task_controls_enabled(True)
-        self.btn_host_start.config(state="normal")
+        self.btn_host_start.config(state="normal" if self.odx_opened else "disabled")
         if is_pass and all_ok and not error:
             if getattr(self, "_round_test_mode", False):
                 self._completed_validation_tokens.add((token, task_id))
-                self.log(f"[TEST] Kiểm định cục bộ PASS và ALL OK từ {self.round_participant_count()} máy: [{task_id}]. Không ghi tiến độ sản xuất.", "SUCCESS")
+                self.log(f"[TEST] Odx báo ALL OK ({self.round_participant_count()} máy): [{task_id}]. Không ghi tiến độ sản xuất.", "SUCCESS")
                 if self.var_autoincrement.get():
                     base = re.sub(r"-fix\d+$", "", task_id)
                     match = re.search(r"(\d+)$", base)
@@ -3010,7 +3112,7 @@ class OdxAutoPilotGUI:
                 self.log(f"Task gốc [{task_id}] đã được tính vào tiến độ; không tăng lần hai.", "PROGRESS")
                 return
             self.announced_all_ok.add(task_id)
-            self.log(f"PASS cục bộ và ALL OK từ {self.round_participant_count()} máy: [{task_id}].", "SUCCESS")
+            self.log(f"Odx báo ALL OK ({self.round_participant_count()} máy): [{task_id}].", "SUCCESS")
             if next_task:
                 self.select_task_id(next_task)
             if self.batch_complete():
@@ -3020,7 +3122,7 @@ class OdxAutoPilotGUI:
             self.is_in_cooldown = True
             self.cooldown_tick(token, int(self.config.get("cooldown_between_rounds_seconds", 12)))
         else:
-            detail = error or ("Chưa nhận ALL OK từ các máy trong phòng." if is_pass else "Dữ liệu cục bộ chưa đạt kiểm định.")
+            detail = error or "Chưa nhận ALL OK từ Odx cho round này."
             self.lbl_host_status.config(text=f"CHƯA HOÀN TẤT [{task_id}]: {detail}", fg=ModernTheme.ACCENT_AMBER)
             self.log(f"Giữ nguyên task [{task_id}]: {detail}", "WARN")
 
@@ -3211,6 +3313,7 @@ class OdxAutoPilotGUI:
         self._player_validation_failed = False
         self._player_failed_audit = None
         self._player_ready_after_round = None
+        self._player_ready_confirmed_round = None
         self._player_odx_exit = None
         self._action_prompt_plans = {}
         self.player_connection_active = True
@@ -3278,6 +3381,10 @@ class OdxAutoPilotGUI:
                     if not current():
                         return
                     self.player_proc = be.register_managed_process(subprocess.Popen([exe], cwd=be.ODX_ROOT))
+                elif getattr(self, "player_proc", None) is None:
+                    host_proc = getattr(self, "_host_process", None)
+                    if host_proc is not None and host_proc.poll() is None:
+                        self.player_proc = host_proc
                 self.configure_capture_mode_for_room(test_mode, current, game_selection)
                 if not current():
                     return
@@ -3360,6 +3467,7 @@ class OdxAutoPilotGUI:
         self._player_validation_failed = False
         self._player_failed_audit = None
         self._player_ready_after_round = None
+        self._player_ready_confirmed_round = None
         self._player_report_inflight = None
         if self.tracker:
             self.tracker.stop()
@@ -3410,22 +3518,15 @@ class OdxAutoPilotGUI:
     def update_player_roster(self, generation, host_id, members):
         if generation != self._player_connection_generation:
             return
-        snapshot = dict(getattr(self.tracker, "latest_data", None) or {"members": members})
-        errors = self.report_room_errors(snapshot)
         for index, label in enumerate(self.p_slot_labels):
             if index >= len(members):
                 label.config(text=f"Slot {index + 1}: Chờ...", fg=ModernTheme.TEXT_MUTED)
                 continue
             member = members[index]
-            host = str(member.get("player_id")) == str(host_id) or (index == 0 and not host_id)
-            problem = self.current_member_problem(member)
-            previous_error = any(item.get("task_id") and item.get("player_id") == str(member.get("player_id")) for item in errors)
-            ready = not problem and (host or member.get("ready"))
+            ready = self.current_member_ready(member, host_id, index)
             name = member.get("name") or member.get("player_id")
-            state = "LỖI" if problem else "Sẵn sàng · lỗi vòng trước" if ready and previous_error else "Lỗi vòng trước" if previous_error else "Sẵn sàng" if ready else "Chờ"
-            label.config(text=f"{name}: {state}", fg=ModernTheme.ACCENT_RED if problem or previous_error else ModernTheme.ACCENT_GREEN if ready else ModernTheme.ACCENT_AMBER)
-        if errors:
-            self.lbl_p_status.config(text="ODX BÁO LỖI: " + self.describe_room_errors(errors), fg=ModernTheme.ACCENT_RED)
+            state = "Sẵn sàng" if ready else "Chờ"
+            label.config(text=f"{name}: {state}", fg=ModernTheme.ACCENT_GREEN if ready else ModernTheme.ACCENT_AMBER)
 
     def current_member_problem(self, member):
         helper = getattr(be, "member_problem", None)
@@ -3454,26 +3555,8 @@ class OdxAutoPilotGUI:
                          f" [{item.get('task_id') or 'phòng'}]: {item.get('message')}" for item in errors)
 
     def report_room_errors(self, data):
-        errors = self.room_error_items(data)
-        signature = tuple((item.get("task_id"), item.get("player_id"), item.get("message")) for item in errors)
-        previous = getattr(self, "_room_problem_sig", ())
-        if signature != previous:
-            self._room_problem_sig = signature
-            for item, key in zip(errors, signature):
-                if key not in previous:
-                    self.log("Odx báo lỗi: " + self.describe_room_errors([item]), "ERROR")
-            if errors:
-                notice = getattr(self.overlay, "show_room_error", None)
-                if notice is not None:
-                    notice(self.describe_room_errors(errors), cue_id=repr(signature))
-                else:
-                    self.overlay.show_roster_hud("ODX BÁO LỖI: " + self.describe_room_errors(errors), ModernTheme.ACCENT_RED, roster=True)
-            elif previous:
-                self.log("Odx đã cập nhật trạng thái phòng; thông báo lỗi trước vẫn được giữ trong log.", "ROOM")
-                clear_notice = getattr(self.overlay, "clear_room_error", None)
-                if clear_notice is not None:
-                    clear_notice()
-        return errors
+        """Đã bỏ báo lỗi thành viên trong quá trình quay theo yêu cầu."""
+        return []
 
     def player_round_outcome(self, task):
         helper = getattr(self.follower, "get_round_outcome", None)
@@ -3496,19 +3579,7 @@ class OdxAutoPilotGUI:
         return "pending", "Chưa nhận ALL OK của Odx cho round này."
 
     def player_blocking_room_error(self, task=None):
-        if task is None:
-            failed = getattr(self, "_player_failed_audit", None)
-            proof = getattr(self, "_player_ready_after_round", None)
-            task = (failed[1] if failed else proof[2] if proof else
-                    getattr(self, "_shared_settings", {}).get("task_id"))
-        data = getattr(getattr(self, "tracker", None), "latest_data", None)
-        errors = self.room_error_items(data, task)
-        if errors:
-            return self.describe_room_errors(errors)
-        if task:
-            outcome, detail = self.player_round_outcome(task)
-            if outcome == "failed":
-                return detail or "Odx chưa xác nhận ALL OK."
+        """Không chặn Ready bằng cảnh báo lỗi phụ; chỉ căn cứ Odx ALL OK."""
         return ""
 
     def consider_player_round_recovery(self, settings):
@@ -3518,7 +3589,7 @@ class OdxAutoPilotGUI:
                 or not self._player_validation_failed or self.operation_busy()
                 or failed[0] != self._player_connection_generation or failed[2] != self._player_round_token
                 or self.follower.current_recording or self.follower.last_armed
-                or settings.get("phase") not in ("idle", "choices")):
+                or settings.get("phase") not in ("idle", "choices", "preparing")):
             return False
         task = settings.get("task_id")
         if not task or task == failed[1] or not self.valid_task_id(task):
@@ -3527,12 +3598,12 @@ class OdxAutoPilotGUI:
             exists, _ = be.is_task_already_recorded(task)
         except Exception:
             return False
-        if exists or self.player_blocking_room_error(task):
+        if exists:
             return False
         self._player_validation_failed = False
         self._player_failed_audit = None
         self._player_ready_after_round = None
-        self.log(f"Host đã chọn task mới [{task}]; cho phép sẵn sàng quay lại. Task [{failed[1]}] giữ nguyên kết quả lỗi.", "PLAYER")
+        self.log(f"Host đã chọn task mới [{task}]; cho phép sẵn sàng quay lại.", "PLAYER")
         return True
 
     def player_follow_worker(self, generation, rcode, pid):
@@ -3548,18 +3619,20 @@ class OdxAutoPilotGUI:
             actual = self.follower.current_recording
             if actual and not recording and (not preparing or actual != task):
                 self.cancel_player_ready(cancel_connection=True)
+                handled_tasks.discard(actual)
                 preparing, task, started = True, actual, None
                 round_token += 1
                 warned_timeout = False
                 self.post_ui(self.player_countdown_state, generation, task)
             elif self.follower.last_armed and not recording and not preparing:
                 self.cancel_player_ready(cancel_connection=True)
+                handled_tasks.discard(self.follower.last_armed)
                 preparing, task, started = True, self.follower.last_armed, None
                 round_token += 1
                 self.post_ui(self.player_countdown_state, generation, task)
             if preparing:
                 if started is None and actual == task:
-                    started = be.get_recording_start_time(task)
+                    started = self._get_recording_start(task)
                 self.follower.check_new_lines()
                 actual = self.follower.current_recording
                 if started is not None and time.monotonic() >= started and actual == task:
@@ -3667,17 +3740,18 @@ class OdxAutoPilotGUI:
         self.is_player_recording = recording
         if recording:
             self._player_ready_after_round = None
+            self._player_ready_confirmed_round = None
             self._player_failed_audit = None
             self._round_test_mode = self.capture_test_mode()
         if self.tracker:
             self.tracker.pause_hud() if recording else self.tracker.resume_hud()
-        self.lbl_p_status.config(text=f"{'ODX ĐÃ XÁC NHẬN QUAY' if recording else 'ĐÃ DỪNG - ĐANG KIỂM ĐỊNH'} [{task}]", fg=ModernTheme.ACCENT_GREEN)
+        self.lbl_p_status.config(text=f"{'ODX ĐÃ XÁC NHẬN QUAY' if recording else 'ĐÃ DỪNG - CHỜ ODX BÁO ALL OK'} [{task}]", fg=ModernTheme.ACCENT_GREEN)
         if not recording:
             self.overlay.clear()
             self.is_validating = True
             self._player_validation_token = (generation, task, round_token)
-            self.lbl_p_status.config(text=f"ĐÃ DỪNG [{task}] - CHỜ ODX GHI XONG VÀ KIỂM ĐỊNH", fg=ModernTheme.ACCENT_AMBER)
-            self.btn_p_connect.config(state="disabled", text="ĐANG KIỂM ĐỊNH...")
+            self.lbl_p_status.config(text=f"ĐÃ DỪNG [{task}] - CHỜ ODX BÁO ALL OK", fg=ModernTheme.ACCENT_AMBER)
+            self.btn_p_connect.config(state="disabled", text="CHỜ ODX ALL OK...")
 
     def begin_player_round_validation(self, generation, task, round_token, cancelled=False):
         # Install the token on the Tk thread before starting its worker. A busy
@@ -3692,6 +3766,7 @@ class OdxAutoPilotGUI:
                          args=(generation, task, round_token, cancelled), daemon=True).start()
 
     def post_player_round(self, generation, task, round_token, cancelled=False):
+        """Chờ Odx xác nhận ALL OK (hoặc hủy round) rồi tự động Ready; không chạy check-pass."""
         def current():
             return (self.is_running and generation == self._player_connection_generation
                     and round_token == self._player_round_token
@@ -3702,44 +3777,35 @@ class OdxAutoPilotGUI:
         duration_seconds = None
         try:
             if cancelled:
-                self.log(f"Task [{task}] đã kết thúc sớm hoặc bị hủy; chờ kết quả Odx và lựa chọn từ Host, không tự gắn PASS.", "CANCEL")
-                ok = True
-            else:
-                audit = be.validate_finalized_capture(task, self.follower, should_continue=current,
-                                                    on_message=lambda line: self.log(line, "AUDIT"))
-                if audit.cancelled or not current():
-                    return
-                ok, error = audit.passed, audit.error
-                duration_seconds = getattr(audit, "duration_seconds", None)
-                self.log(f"Kiểm định máy con [{'PASS CỤC BỘ' if ok else 'FAIL'}]: [{task}]", "AUDIT" if ok else "WARN")
-            if ok:
-                deadline, next_notice = time.monotonic() + 120, 0
-                while current():
-                    self.follower.check_new_lines()
-                    outcome, detail = self.player_round_outcome(task)
-                    problem = self.player_blocking_room_error(task)
-                    if problem or outcome == "failed":
-                        ok, error = False, problem or detail or "Odx báo lỗi round."
-                        self.log(f"Odx chưa đạt [{task}]: {error}", "ERROR")
-                        break
-                    if outcome == "all_ok" or (cancelled and outcome == "cancelled"):
-                        break
-                    exited = getattr(self, "_player_odx_exit", None)
-                    if exited:
-                        ok, error = False, exited + " · Odx chưa xác nhận kết quả round."
-                        break
-                    now = time.monotonic()
-                    if now >= deadline:
-                        ok, error = False, f"Odx chưa xác nhận {'kết thúc' if cancelled else 'ALL OK'} cho [{task}] sau 120 giây; có thể kiểm định lại khi render xong."
-                        break
-                    if now >= next_notice:
-                        next_notice = now + 5
-                        self.log(f"Chờ Odx render và xác nhận ALL OK [{task}]; chưa bật Ready.", "WAIT")
-                    time.sleep(0.2)
+                self.log(f"Task [{task}] đã kết thúc sớm hoặc bị hủy; chờ xác nhận Odx và lựa chọn từ Host.", "CANCEL")
+            deadline, next_notice = time.monotonic() + 120, 0
+            while current():
+                self.follower.check_new_lines()
+                outcome, detail = self.player_round_outcome(task)
+                if outcome == "all_ok" or (cancelled and outcome == "cancelled"):
+                    ok = True
+                    break
+                if outcome == "failed":
+                    ok, error = False, detail or "Odx chưa báo ALL OK cho round này."
+                    break
+                exited = getattr(self, "_player_odx_exit", None)
+                if exited:
+                    ok, error = False, exited + " · Odx chưa xác nhận kết quả round."
+                    break
+                now = time.monotonic()
+                if now >= deadline:
+                    ok, error = False, f"Odx chưa xác nhận {'kết thúc' if cancelled else 'ALL OK'} cho [{task}] sau 120 giây."
+                    break
+                if now >= next_notice:
+                    next_notice = now + 5
+                    self.log(f"Chờ Odx xác nhận {'kết thúc' if cancelled else 'ALL OK'} [{task}] rồi tự động Sẵn sàng...", "WAIT")
+                time.sleep(0.2)
+            if ok and not cancelled and current():
+                duration_seconds = self._read_saved_duration(task)
         except Exception as exc:
             ok = False
             error = str(exc)
-            self.log(f"Kiểm định máy con lỗi: {exc}", "ERROR")
+            self.log(f"Chờ xác nhận Odx máy con lỗi: {exc}", "ERROR")
         if current():
             self.post_ui(self.finish_player_validation, generation, task, round_token, bool(ok), cancelled, error, duration_seconds)
 
@@ -3796,18 +3862,8 @@ class OdxAutoPilotGUI:
             return
         if ok:
             outcome, detail = self.player_round_outcome(task)
-            problem = self.player_blocking_room_error(task)
-            if problem or (outcome != "all_ok" and not (cancelled and outcome == "cancelled")):
-                ok, error = False, problem or detail or "Odx chưa xác nhận ALL OK cho round này."
-        if getattr(self, "_sync_required", False) and not cancelled and not audit_reported:
-            identity = (generation, task, round_token)
-            if getattr(self, "_player_report_inflight", None) == identity:
-                return
-            self._player_report_inflight = identity
-            self.lbl_p_status.config(text=f"ĐANG GỬI KẾT QUẢ KIỂM ĐỊNH [{task}] VỀ HOST...", fg=ModernTheme.ACCENT_AMBER)
-            threading.Thread(target=self.report_player_validation,
-                             args=(generation, task, round_token, bool(ok), error, duration_seconds), daemon=True).start()
-            return
+            if outcome != "all_ok" and not (cancelled and outcome == "cancelled"):
+                ok, error = False, detail or "Odx chưa xác nhận ALL OK cho round này."
         if getattr(self, "_player_report_inflight", None) == (generation, task, round_token):
             self._player_report_inflight = None
         self.is_validating = False
@@ -3818,32 +3874,28 @@ class OdxAutoPilotGUI:
             self.log(f"Thời lượng video Odx đã lưu [{task}]: {duration_seconds:.3f}s.", "RECORD")
         exited = getattr(self, "_player_odx_exit", None)
         if exited:
-            result = f"Kiểm định [{task}]: {'PASS' if ok and not cancelled else 'đã hủy' if ok else 'FAIL'}."
+            result = f"Trạng thái [{task}]: {'ALL OK' if ok and not cancelled else 'đã hủy' if ok else 'chưa hoàn tất'}."
             if error:
                 result += " " + error
-            self.log(result, "AUDIT")
+            self.log(result, "PLAYER")
             self.player_connection_failed(generation, f"{exited} · {result}", odx_exited=True)
             return
         if ok:
             self._player_failed_audit = None
             self._player_ready_after_round = (generation, round_token, task)
             prefix = "[TEST] " if getattr(self, "_round_test_mode", False) else ""
-            self.lbl_p_status.config(text=f"{prefix}{'ĐÃ HỦY' if cancelled else 'PASS CỤC BỘ + ODX ALL OK'} [{task}] - CHỜ HOST", fg=ModernTheme.ACCENT_GREEN)
+            self.lbl_p_status.config(text=f"{prefix}{'ĐÃ HỦY' if cancelled else 'ODX ALL OK'} [{task}] - TỰ ĐỘNG SẴN SÀNG", fg=ModernTheme.ACCENT_GREEN)
             self.btn_p_connect.config(state="disabled", text=f"ĐÃ KẾT NỐI [{self.room_code}]")
             self.auto_ready_player_next_round()
         else:
             self._player_ready_after_round = None
             self._player_failed_audit = (generation, task, round_token)
-            detail = error or "Dữ liệu chưa đạt; xem chi tiết AUDIT."
-            self.lbl_p_status.config(text=f"KIỂM ĐỊNH CHƯA ĐẠT [{task}]: {detail}", fg=ModernTheme.ACCENT_RED)
-            self.btn_p_connect.config(state="normal", text="KIỂM ĐỊNH LẠI")
+            detail = error or "Odx chưa báo ALL OK."
+            self.lbl_p_status.config(text=f"CHƯA NHẬN ALL OK [{task}]: {detail}", fg=ModernTheme.ACCENT_AMBER)
+            self.btn_p_connect.config(state="normal", text="KIỂM TRA LẠI ALL OK")
 
     def auto_ready_player_next_round(self):
         if self.current_mode != "PLAYER" or self.operation_busy() or self._player_validation_failed or getattr(self, "_ready_inflight", False):
-            return
-        problem = self.player_blocking_room_error()
-        if problem:
-            self.lbl_p_status.config(text="CHƯA BẬT READY: " + problem, fg=ModernTheme.ACCENT_RED)
             return
         if not self.tracker or not self.tracker.latest_data or self.tracker.latest_data.get("current_session"):
             return
@@ -3906,13 +3958,10 @@ class OdxAutoPilotGUI:
                 or self.is_player_recording or self.p_counting_down or self.is_validating):
             return
         status = str(getattr(result, "status", "")) if result is not None else ""
-        problem = self.player_blocking_room_error()
-        if problem:
-            self.lbl_p_status.config(text="CHƯA BẬT READY: " + problem, fg=ModernTheme.ACCENT_RED)
-            return
         if status in {"cancelled", "recording", "busy"}:
             return
         if result is not None and getattr(result, "success", False) is True:
+            self._player_ready_confirmed_round = (generation, self._player_round_token)
             self.lbl_p_status.config(text="SẴN SÀNG ĐÃ ĐƯỢC MÁY CHỦ XÁC NHẬN - CHỜ HOST", fg=ModernTheme.ACCENT_GREEN)
         else:
             detail = error or str(getattr(result, "error", "") or "Chưa có xác nhận Ready từ máy chủ.")
@@ -4081,17 +4130,6 @@ class OdxAutoPilotGUI:
                 self._hook_thread_id = None
         threading.Thread(target=_keyboard_worker, daemon=True).start()
 
-        def _mouse_worker():
-            while self.is_running:
-                if user32.GetAsyncKeyState(0x05) & 0x8000 or user32.GetAsyncKeyState(0x06) & 0x8000:
-                    now = time.monotonic()
-                    if now - getattr(self, "last_side_warn_time", 0) > 1.2:
-                        self.last_side_warn_time = now
-                        name = "XBUTTON 1" if user32.GetAsyncKeyState(0x05) & 0x8000 else "XBUTTON 2"
-                        self.post_ui(self.on_side_mouse_button_pressed, name)
-                time.sleep(0.03)
-        threading.Thread(target=_mouse_worker, daemon=True).start()
-
     def should_capture_hotkey(self, key, injected=False):
         if not self.is_running or injected:
             return False
@@ -4199,7 +4237,11 @@ class OdxAutoPilotGUI:
         if not self.is_running:
             return
         if self.current_mode == "HOST" and (self.odx_opened or self.is_host_opening):
-            self.ensure_host_hotkey_priority()
+            now_mono = time.monotonic()
+            if (not self.hotkeys_ready or self._hotkey_owner_identity is None
+                    or now_mono - getattr(self, "_hotkey_last_verified_at", 0.0) >= 2.0):
+                if self.ensure_host_hotkey_priority():
+                    self._hotkey_last_verified_at = now_mono
         self.follower.check_new_lines()
         if self.current_mode == "HOST":
             actual = self.follower.current_recording
@@ -4253,8 +4295,6 @@ class OdxAutoPilotGUI:
             active = self.follower.current_recording == self.active_task_id
             if not active:
                 self.overlay.show_roster_hud(f"[{self.active_task_id}] DANG CHO ODX KET THUC...", fg_color="#F59E0B")
-            elif time.time() < getattr(self, "mouse_warning_until", 0):
-                self.overlay.show_roster_hud(self.mouse_warning_text, fg_color="#EF4444")
             else:
                 self.overlay.update_recording(self.active_task_id, elapsed, self.target_duration, blink=(int(elapsed) % 2 == 0), is_host=True)
             if active:
@@ -4294,40 +4334,56 @@ class OdxAutoPilotGUI:
         if self.operation_busy():
             self.log("Hãy chờ quay/lưu dữ liệu hoàn tất trước khi đồng bộ đồng hồ.", "WAIT")
             return
-        ok, msg = be.sync_system_clock()
-        self.log(msg, "NTP")
-        if ok:
-            messagebox.showinfo("NTP", "Đã đồng bộ thời gian Windows với máy chủ NTP thành công!")
-        else:
-            messagebox.showwarning("NTP", "Không thể đồng bộ tự động. Vui lòng chạy tool với quyền Administrator!")
+        self.log("Đang đồng bộ đồng hồ NTP...", "NTP")
+        def _worker():
+            ok, msg = be.sync_system_clock()
+            def _done():
+                self.log(msg, "NTP")
+                if hasattr(self, "badge_ntp"):
+                    self.badge_ntp.config(text="NTP: [OK]" if ok else "NTP: [CHƯA XÁC NHẬN]")
+                if ok:
+                    messagebox.showinfo("NTP", "Đã đồng bộ thời gian Windows với máy chủ NTP thành công!")
+                else:
+                    messagebox.showwarning("NTP", "Không thể đồng bộ tự động. Vui lòng chạy tool với quyền Administrator!")
+            self.post_ui(_done)
+        threading.Thread(target=_worker, daemon=True).start()
 
     def open_captures_folder(self):
         c_dir = os.path.join(be.ODX_ROOT, "data", "captures")
-        if not os.path.exists(c_dir):
-            os.makedirs(c_dir, exist_ok=True)
-        os.startfile(c_dir)
+        try:
+            if not os.path.exists(c_dir):
+                os.makedirs(c_dir, exist_ok=True)
+            os.startfile(c_dir)
+        except OSError as exc:
+            self.log(f"Không mở được thư mục Captures: {exc}", "ERROR")
 
     def run_export_logs(self):
         """Gom toan bo log JSONL, thong tin telemetry va cau hinh thanh 1 file ZIP de gui debug"""
-        try:
-            pid = self.ent_p_id.get().strip() if hasattr(self, 'ent_p_id') else ""
-            pname = self.ent_p_name.get().strip() if hasattr(self, 'ent_p_name') else ""
-            zip_path = export_debug_logs(player_id=pid, player_name=pname)
-            if zip_path and os.path.exists(zip_path):
-                fn = os.path.basename(zip_path)
-                self.log(f"[✓ EXPORT LOGS] Đã xuất gói log kiểm định: {fn}", "SUCCESS")
-                messagebox.showinfo(
-                    "Xuất Gói Log Thành Công",
-                    f"Đã đóng gói toàn bộ log hoạt động, số liệu trễ và cấu hình vào file:\n\n{zip_path}\n\nThư mục sẽ được mở tự động để bạn gửi file phân tích."
-                )
-                try:
-                    subprocess.Popen(f'explorer.exe /select,"{zip_path}"')
-                except Exception:
-                    pass
-            else:
-                messagebox.showwarning("Cảnh báo", "Không tạo được gói log kiểm định.")
-        except Exception as e:
-            messagebox.showerror("Lỗi", f"Lỗi khi xuất gói log: {e}")
+        pid = self.ent_p_id.get().strip() if hasattr(self, 'ent_p_id') else ""
+        pname = self.ent_p_name.get().strip() if hasattr(self, 'ent_p_name') else ""
+        self.log("Đang đóng gói log debug...", "SYSTEM")
+        def _worker():
+            try:
+                zip_path = export_debug_logs(player_id=pid, player_name=pname)
+                def _done():
+                    if zip_path and os.path.exists(zip_path):
+                        fn = os.path.basename(zip_path)
+                        self.log(f"[✓ EXPORT LOGS] Đã xuất gói log kiểm định: {fn}", "SUCCESS")
+                        messagebox.showinfo(
+                            "Xuất Gói Log Thành Công",
+                            f"Đã đóng gói toàn bộ log hoạt động, số liệu trễ và cấu hình vào file:\n\n{zip_path}\n\nThư mục sẽ được mở tự động để bạn gửi file phân tích."
+                        )
+                        try:
+                            subprocess.Popen(["explorer.exe", f"/select,{zip_path}"])
+                        except Exception:
+                            pass
+                    else:
+                        messagebox.showwarning("Cảnh báo", "Không tạo được gói log kiểm định.")
+                self.post_ui(_done)
+            except Exception as e:
+                err = str(e)
+                self.post_ui(lambda: messagebox.showerror("Lỗi", f"Lỗi khi xuất gói log: {err}"))
+        threading.Thread(target=_worker, daemon=True).start()
 
     def run_check_update(self, silent_if_no_update=False):
         if self.operation_busy():
@@ -4379,7 +4435,7 @@ class OdxAutoPilotGUI:
         if not os.path.isfile(path):
             return
         try:
-            with open(path, "r", encoding="utf-8") as stream:
+            with open(path, "r", encoding="utf-8-sig") as stream:
                 status = json.load(stream)
             state = str(status.get("state", ""))
             message = str(status.get("message", ""))

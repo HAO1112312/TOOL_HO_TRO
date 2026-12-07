@@ -73,7 +73,7 @@ def validate_settings(settings):
         elif key in _ID_KEYS:
             valid = isinstance(value, str) and (not value or bool(_TASK.fullmatch(value)))
         elif key == "sub_task":
-            valid = isinstance(value, str) and bool(re.fullmatch(r"\d{1,8}", value, flags=re.ASCII))
+            valid = isinstance(value, str) and bool(re.fullmatch(r"(?=.*\d)[A-Za-z0-9_-]{1,32}", value, flags=re.ASCII))
         elif key == "phase":
             valid = isinstance(value, str) and value in _PHASES
         elif key == "round_start_epoch":
@@ -350,11 +350,13 @@ class _NoRedirect(request.HTTPRedirectHandler):
 class PlayerSettingsClient:
     @property
     def current_revision(self):
-        return self._revision
+        with self._state_lock:
+            return self._revision
 
     @property
     def instance_id(self):
-        return self._instance_id
+        with self._state_lock:
+            return self._instance_id
 
     def __init__(self, room_code, host_id, host_address=None, discovery_port=DISCOVERY_PORT,
                  timeout=1.5, discovery_address="255.255.255.255"):
@@ -362,7 +364,9 @@ class PlayerSettingsClient:
         self.host_address = host_address or None
         self.discovery_port, self.discovery_address = int(discovery_port), discovery_address
         self.timeout = min(5, max(.1, float(timeout)))
+        self._state_lock = threading.RLock()
         self.last_error, self.last_seen_at = None, None
+        self.last_ack_error = None
         self._instance_id, self._revision, self._last_settings = None, -1, None
         self._last_address = None
         self._retired_instances = set()
@@ -429,67 +433,97 @@ class PlayerSettingsClient:
                 or published_at <= 0 or published_at > sent_at + 1):
             raise ValueError("Stale settings response or unsynchronized clock")
         settings = validate_settings(envelope.get("settings"))
-        if instance in self._retired_instances:
-            raise ValueError("Settings from an earlier Host instance were ignored")
-        if instance == self._instance_id:
-            if revision < self._revision or (revision == self._revision and settings != self._last_settings):
-                raise ValueError("Out-of-order settings revision was ignored")
-            if revision == self._revision:
-                self.last_seen_at, self.last_error = time.monotonic(), None
-                return None
-        elif self._instance_id is not None:
-            self._retired_instances.add(self._instance_id)
-        self._instance_id, self._revision, self._last_settings = instance, revision, settings
-        self.last_seen_at, self.last_error = time.monotonic(), None
+        with self._state_lock:
+            if instance in self._retired_instances:
+                raise ValueError("Settings from an earlier Host instance were ignored")
+            if instance == self._instance_id:
+                if revision < self._revision or (revision == self._revision and settings != self._last_settings):
+                    raise ValueError("Out-of-order settings revision was ignored")
+                if revision == self._revision:
+                    self.last_seen_at, self.last_error = time.monotonic(), None
+                    return None
+            elif self._instance_id is not None:
+                self._retired_instances.add(self._instance_id)
+                if len(self._retired_instances) > 128:
+                    self._retired_instances.pop()
+            self._instance_id, self._revision, self._last_settings = instance, revision, settings
+            self.last_seen_at, self.last_error = time.monotonic(), None
         clean = {key: envelope[key] for key in ("protocol", "room_code", "host_id", "instance_id", "revision", "published_at", "sent_at")}
         clean["settings"] = settings
         return clean
 
+    def _fetch_from_address(self, address):
+        outgoing = request.Request(self._endpoint(address), headers={
+            "X-Odx-Room": self.room_code, "X-Odx-Host": self.host_id,
+            "Accept": "application/json"})
+        with self._opener.open(outgoing, timeout=self.timeout) as response:
+            if response.headers.get_content_type() != "application/json":
+                raise ValueError("Host did not return JSON settings")
+            body = response.read(MAX_PAYLOAD + 1)
+            if len(body) > MAX_PAYLOAD:
+                raise ValueError("Settings response is too large")
+            return json.loads(body.decode("utf-8"))
+
     def fetch(self):
         """Return a changed validated snapshot, or None; inspect last_error."""
         try:
-            address = self.host_address or self.discover()
-            outgoing = request.Request(self._endpoint(address), headers={
-                "X-Odx-Room": self.room_code, "X-Odx-Host": self.host_id,
-                "Accept": "application/json"})
-            with self._opener.open(outgoing, timeout=self.timeout) as response:
-                if response.headers.get_content_type() != "application/json":
-                    raise ValueError("Host did not return JSON settings")
-                body = response.read(MAX_PAYLOAD + 1)
-                if len(body) > MAX_PAYLOAD:
-                    raise ValueError("Settings response is too large")
-                envelope = json.loads(body.decode("utf-8"))
+            with self._state_lock:
+                cached_address = self._last_address
+            if self.host_address:
+                address = self.host_address
+                envelope = self._fetch_from_address(address)
+            elif cached_address:
+                try:
+                    address = cached_address
+                    envelope = self._fetch_from_address(address)
+                except (OSError, ValueError, UnicodeError, error.URLError):
+                    address = self.discover()
+                    envelope = self._fetch_from_address(address)
+            else:
+                address = self.discover()
+                envelope = self._fetch_from_address(address)
             accepted = self._accept(envelope)
-            self._last_address = address
+            with self._state_lock:
+                self._last_address = address
             return accepted
         except (OSError, ValueError, UnicodeError, error.URLError) as exc:
-            self.last_error = str(exc)
+            with self._state_lock:
+                self.last_error = str(exc)
             return None
 
     def acknowledge(self, revision, player_id):
-        """Acknowledge only the snapshot that the caller has actually applied."""
+        """Acknowledge only the snapshot that the caller has actually applied.
+
+        Never overwrites ``last_error`` from ``fetch()`` so a delayed 409 for an
+        earlier revision cannot discard a newer fetched envelope.
+        """
         try:
-            if (type(revision) is not int or revision != self._revision or self._last_address is None
+            with self._state_lock:
+                current_rev = self._revision
+                last_address = self._last_address
+                instance_id = self._instance_id
+            if (type(revision) is not int or revision != current_rev or last_address is None
+                    or instance_id is None
                     or not isinstance(player_id, str) or not _TASK.fullmatch(player_id)):
                 raise ValueError("Fetch and apply this settings revision before acknowledging it")
-            endpoint = self._endpoint(self._last_address)
+            endpoint = self._endpoint(last_address)
             endpoint = endpoint[:-len(SETTINGS_PATH)] + ACK_PATH
             body = json.dumps(dict(revision=revision, player_id=player_id)).encode("utf-8")
             outgoing = request.Request(endpoint, data=body, method="POST", headers={
                 "X-Odx-Room": self.room_code, "X-Odx-Host": self.host_id,
-                "X-Odx-Instance": self._instance_id, "Content-Type": "application/json"})
+                "X-Odx-Instance": instance_id, "Content-Type": "application/json"})
             with self._opener.open(outgoing, timeout=self.timeout) as response:
                 raw = response.read(1025)
                 if response.headers.get_content_type() != "application/json" or len(raw) > 1024:
                     raise ValueError("Invalid settings acknowledgement response")
                 result = json.loads(raw.decode("utf-8"))
                 if (not isinstance(result, dict) or result.get("ok") is not True
-                        or result.get("revision") != revision or result.get("instance_id") != self._instance_id):
+                        or result.get("revision") != revision or result.get("instance_id") != instance_id):
                     raise ValueError("Settings acknowledgement did not match this Host revision")
-            self.last_error = None
+            self.last_ack_error = None
             return True
         except (OSError, ValueError, UnicodeError, error.URLError) as exc:
-            self.last_error = str(exc)
+            self.last_ack_error = str(exc)
             return False
 
     def report_audit(self, task_id, start_request_id, player_id, passed, error=""):
@@ -501,8 +535,9 @@ class PlayerSettingsClient:
         """
         with self._audit_lock:
             try:
-                settings = dict(self._last_settings or {})
-                instance, address = self._instance_id, self._last_address
+                with self._state_lock:
+                    settings = dict(self._last_settings or {})
+                    instance, address = self._instance_id, self._last_address
                 if (not isinstance(task_id, str) or not _TASK.fullmatch(task_id)
                         or not isinstance(player_id, str) or not _TASK.fullmatch(player_id)
                         or not isinstance(start_request_id, str)
@@ -530,13 +565,15 @@ class PlayerSettingsClient:
                     if response.headers.get_content_type() != "application/json" or len(raw) > 1024:
                         raise ValueError("Invalid local audit acknowledgement")
                     result = json.loads(raw.decode("utf-8"))
+                    with self._state_lock:
+                        same_round = (self._instance_id == instance
+                                      and (self._last_settings or {}).get("task_id") == task_id
+                                      and (self._last_settings or {}).get("start_request_id") == start_request_id)
                     if (not isinstance(result, dict) or result.get("ok") is not True
                             or result.get("instance_id") != instance
                             or any(result.get(key) != payload[key] for key in
                                    ("task_id", "start_request_id", "player_id", "report_id"))
-                            or self._instance_id != instance
-                            or (self._last_settings or {}).get("task_id") != task_id
-                            or (self._last_settings or {}).get("start_request_id") != start_request_id):
+                            or not same_round):
                         raise ValueError("Local audit acknowledgement belongs to another round")
                 self.last_audit_error = None
                 return True

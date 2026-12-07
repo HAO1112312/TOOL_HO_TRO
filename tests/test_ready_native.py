@@ -230,7 +230,7 @@ class BackgroundReadyNativeTests(unittest.TestCase):
                 # Observe only the fixture PID, including transient activation.
                 event_hook = user.SetWinEventHook(3, 3, None, event_callback, pid, 0, 0)
                 self.assertTrue(event_hook, "Cannot observe fixture foreground transitions")
-                self.assertNotIn(user.GetForegroundWindow(), {hwnd, state.get("cover_hwnd")},
+                self.assertNotIn(user.GetForegroundWindow(), {w for w in (hwnd, state.get("cover_hwnd")) if w},
                                  "The fixture itself must start without activation")
 
                 def local_roster(*args, **kwargs):
@@ -286,7 +286,7 @@ class BackgroundReadyNativeTests(unittest.TestCase):
                         user.DispatchMessageW(ctypes.byref(message))
                     time.sleep(0.01)
                 self.assertEqual(foreground_events, [], "Ready must not even briefly activate its window")
-                fixture_windows = {hwnd, updated.get("cover_hwnd")}
+                fixture_windows = {w for w in (hwnd, updated.get("cover_hwnd")) if w}
                 self.assertNotIn(user.GetForegroundWindow(), fixture_windows,
                                  "Background Ready must not activate a fixture window")
             finally:

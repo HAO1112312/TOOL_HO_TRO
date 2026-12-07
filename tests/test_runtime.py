@@ -287,6 +287,17 @@ class ManagedProcessTests(unittest.TestCase):
         register.assert_not_called()
         run.assert_not_called()
 
+    def test_exited_processes_are_pruned_and_unregister_removes_entry(self):
+        exited = self.process(9001, exited=True)
+        alive = self.process(9002, exited=False)
+        with patch.object(runtime, "_assign_to_job"), patch.object(runtime, "_job_handle", None):
+            runtime.register_managed_process(exited)
+            runtime.register_managed_process(alive)
+            self.assertNotIn(9001, runtime._managed_processes)
+            self.assertIn(9002, runtime._managed_processes)
+            runtime.unregister_managed_process(alive)
+            self.assertNotIn(9002, runtime._managed_processes)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,0 @@
-ODX CAPTURE AUTO-PILOT v3.2.25 — 2026-12-04
-
-HUD THAY ĐỔI HÀNH ĐỘNG dùng cùng mốc ghi của Host cho cả phòng. Player đợi mốc Host và dùng phần còn lại của cửa sổ 5 giây nếu nhận muộn. Khi tiến trình Odx do Player mở thoát, tool ghi mã thoát, tiếp tục kiểm định dữ liệu đã lưu và gửi kết quả nếu có. Bật nút MỞ LẠI ODX / VÀO PHÒNG sau khi xử lý xong. Nếu thiếu xác nhận kết thúc round thì báo lỗi.
-
-Cập nhật cùng v3.2.25 trên Host và mọi Player, rồi mở lại tool sau lượt quay.

@@ -58,21 +58,40 @@ class OdxOverlay:
         else:
             self._run_ui(root)
 
+    @staticmethod
+    def _user32():
+        api = ctypes.WinDLL("user32", use_last_error=True)
+        api.GetParent.argtypes = [wintypes.HWND]
+        api.GetParent.restype = wintypes.HWND
+        api.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        api.SetWindowDisplayAffinity.restype = wintypes.BOOL
+        api.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        api.GetWindowLongW.restype = wintypes.LONG
+        api.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+        api.SetWindowLongW.restype = wintypes.LONG
+        api.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+        api.SystemParametersInfoW.restype = wintypes.BOOL
+        return api
+
     def _apply_stealth(self, win):
-        """Áp dụng tàng hình trước video và click-through cho cửa sổ nhỏ."""
-        win.update_idletasks()
-        w_id = win.winfo_id()
-        p_id = ctypes.windll.user32.GetParent(w_id)
-        hwnd = p_id if p_id != 0 else w_id
-        
+        """Áp dụng tàng hình trước video và click-through cho cửa sổ nhỏ (chuẩn 64-bit HWND)."""
+        if os.name != "nt":
+            return
         try:
+            win.update_idletasks()
+            w_id = win.winfo_id()
+            if not isinstance(w_id, int) or w_id <= 0:
+                return
+            user32 = self._user32()
+            p_id = user32.GetParent(w_id)
+            hwnd = p_id if p_id else w_id
             # 1. Tàng hình tuyệt đối: Không xuất hiện trong video quay
-            ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+            user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
             # 2. Click-through: Chuột bấm xuyên qua, không chiếm chuột game
-            ex = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            ctypes.windll.user32.SetWindowLongW(
-                hwnd, 
-                GWL_EXSTYLE, 
+            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(
+                hwnd,
+                GWL_EXSTYLE,
                 ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
             )
         except Exception:
@@ -210,19 +229,24 @@ class OdxOverlay:
         # Command loop
         def poll_commands():
             nonlocal ui_preferences, last_hud_kind
+            try:
+                cur_w = self.root.winfo_screenwidth()
+                cur_h = self.root.winfo_screenheight()
+            except tk.TclError:
+                return
             while not self.cmd_queue.empty():
                 try:
                     cmd, args = self.cmd_queue.get_nowait()
                     if cmd == "PREFERENCES":
                         ui_preferences = dict(args[0])
-                        self._apply_window_preferences(ui_preferences, screen_w, screen_h)
+                        self._apply_window_preferences(ui_preferences, cur_w, cur_h)
                         if last_hud_kind == "SHOW_ROSTER" and not ui_preferences["hud_show_roster"]:
                             self.hud_win.withdraw()
                     elif cmd == "SHOW_CD" and ui_preferences["hud_enabled"]:
                         num_txt, sub_txt, color = args
                         self.cd_num_lbl.config(text=num_txt, fg=color)
                         self.cd_sub_lbl.config(text=sub_txt)
-                        self.cd_win.deiconify()
+                        self.cd_win.state("normal")
                     elif cmd == "HIDE_CD":
                         self.cd_win.withdraw()
                     elif (cmd in ("SHOW_HUD", "SHOW_ROSTER") and ui_preferences["hud_enabled"]
@@ -230,8 +254,8 @@ class OdxOverlay:
                         text, fg_col = args
                         last_hud_kind = cmd
                         self.hud_lbl.config(text=text, fg=fg_col, wraplength=0)
-                        self._size_hud(text, ui_preferences["hud_scale"], screen_w)
-                        self.hud_win.deiconify()
+                        self._size_hud(text, ui_preferences["hud_scale"], cur_w)
+                        self.hud_win.state("normal")
                     elif cmd == "HIDE_HUD":
                         self.hud_win.withdraw()
                     elif cmd == "SHOW_BANNER" and ui_preferences["hud_enabled"]:
@@ -239,7 +263,7 @@ class OdxOverlay:
                         self.banner_win.config(bg=bg_col)
                         self.banner_l1.config(text=t1, bg=bg_col, fg=fg_col)
                         self.banner_l2.config(text=t2, bg=bg_col)
-                        self.banner_win.deiconify()
+                        self.banner_win.state("normal")
                     elif cmd == "HIDE_BANNER":
                         self.banner_win.withdraw()
                     elif cmd == "SHOW_ACTION":
@@ -268,7 +292,10 @@ class OdxOverlay:
                         return
                 except Exception:
                     pass
-            self.root.after(40, poll_commands)
+            try:
+                self.root.after(40, poll_commands)
+            except (tk.TclError, RuntimeError):
+                pass
 
         self.root.after(40, poll_commands)
         if self._owns_root:
@@ -323,6 +350,8 @@ class OdxOverlay:
         scale = preferences["hud_scale"]
         for window in (self.cd_win, self.hud_win, self.banner_win):
             window.attributes("-alpha", preferences["hud_opacity"])
+            if hasattr(window, "winfo_id"):
+                self._apply_stealth(window)
             if not preferences["hud_enabled"]:
                 window.withdraw()
         for label, family, size in ((self.hud_lbl, "Consolas", 11),
@@ -383,7 +412,7 @@ class OdxOverlay:
     def _action_work_area(self, screen_w, screen_h):
         try:
             rect = wintypes.RECT()
-            if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):
+            if self._user32().SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):
                 if rect.right > rect.left and rect.bottom > rect.top:
                     return rect.left, rect.top, rect.right, rect.bottom
         except (AttributeError, OSError, ValueError):
@@ -607,8 +636,11 @@ class OdxOverlay:
 
     def _show_capture_hud(self, text, color):
         if not getattr(self, "_preferences", DEFAULT_PREFERENCES)["hud_enabled"]:
-            self.clear()
+            if getattr(self, "_hud_visible_requested", False):
+                self._hud_visible_requested = False
+                self.clear()
             return
+        self._hud_visible_requested = True
         # A new capture state replaces any previous round's countdown/banner.
         self.cmd_queue.put(("HIDE_CD", ()))
         self.cmd_queue.put(("HIDE_BANNER", ()))

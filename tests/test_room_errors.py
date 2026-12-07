@@ -155,19 +155,19 @@ class RoomErrorsTests(unittest.TestCase):
         self.assertEqual(self.follower.get_round_errors(), [])
         self.assertTrue(self.follower.get_round_errors("round-01"))
 
-    def test_current_problem_blocks_green_ready_even_if_ready_flag_true(self):
+    def test_transient_problem_does_not_block_ready_while_busy_state_does(self):
         members = [dict(player_id="h", name="Host", ready=True),
                    dict(player_id="p2", name="qhao", ready=True, problem="readback failed")]
         tracker = backend.RoomTracker("ABC123")
         tracker.latest_data = dict(host="h", members=members)
         tracker.last_success_at = time.monotonic()
-        self.assertFalse(tracker.is_all_ready(2))
-        self.assertIn("LOI: readback failed", backend.format_member_table("ABC123", "h", members, 2))
-        self.assertIn("qhao(!): readback failed", backend.format_hud_roster("ABC123", "h", members, 2))
-        members[1].pop("problem")
         self.assertTrue(tracker.is_all_ready(2))
-        members[1]["state"] = "failed"
+        self.assertNotIn("LOI:", backend.format_member_table("ABC123", "h", members, 2))
+        self.assertNotIn("(!)", backend.format_hud_roster("ABC123", "h", members, 2))
+        members[1]["state"] = "saving"
         self.assertFalse(tracker.is_all_ready(2))
+        members[1]["state"] = "idle"
+        self.assertTrue(tracker.is_all_ready(2))
 
     def test_current_and_historical_errors_deduplicate_and_recover_separately(self):
         error = backend.round_record_errors(self.round_record(), "round-01")[0]
@@ -179,7 +179,7 @@ class RoomErrorsTests(unittest.TestCase):
         self.assertEqual(len(backend.room_member_errors(data)), 1)
         self.assertEqual(backend.room_member_errors(data, "new-task"), [])
 
-    def test_error_record_changes_trigger_callback_without_roster_change(self):
+    def test_error_record_changes_do_not_spam_hud_error_alerts(self):
         error = backend.round_record_errors(self.round_record(), "round-01")[0]
         follower = types.SimpleNamespace(check_new_lines=Mock(), get_round_errors=Mock(side_effect=[[], [error], []]))
         overlay = types.SimpleNamespace(show_roster_hud=Mock())
@@ -196,11 +196,10 @@ class RoomErrorsTests(unittest.TestCase):
         tracker.is_running = True
         with patch.object(backend, "fetch_room_status", side_effect=fetch), patch.object(backend.time, "sleep"), patch.object(backend.sys, "stdout"):
             tracker._run_loop(1.2)
-        self.assertEqual(callback.call_count, 3)
-        calls = overlay.show_roster_hud.call_args_list
-        self.assertIn(error["message"], calls[1].args[0])
-        self.assertEqual(calls[1].args[1], "#EF4444")
-        self.assertNotIn("ODX BÁO LỖI", calls[2].args[0])
+        self.assertEqual(callback.call_count, 1)
+        for call in overlay.show_roster_hud.call_args_list:
+            self.assertNotIn("ODX BÁO LỖI", call.args[0])
+            self.assertNotEqual(call.args[1], "#EF4444")
 
     def test_summary_cache_is_bounded(self):
         for index in range(160):

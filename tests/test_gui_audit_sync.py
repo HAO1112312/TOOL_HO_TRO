@@ -1,4 +1,4 @@
-"""Team completion needs every Player's local audit, not only native ALL OK.
+"""Host advances and Player auto-readies directly on Odx native ALL OK (no check-pass sync).
 
 GUI state and time are simulated. No real network, Odx process, room, recording
 or keyboard hook is used; the fixture keeps file writes inside a temporary root.
@@ -30,7 +30,7 @@ class GuiAuditSyncTests(unittest.TestCase):
 
         self.ns["time"] = types.SimpleNamespace(monotonic=lambda: self.now, sleep=sleep)
 
-    def host(self, reports=None):
+    def host(self):
         self.clock()
         self.gui.is_validating = True
         self.gui._sync_required = True
@@ -38,85 +38,60 @@ class GuiAuditSyncTests(unittest.TestCase):
         self.gui._round_audit_task = self.task
         self.gui._round_audit_nonce = self.nonce
         self.gui._round_audit_players = {"p1": "Alpha", "p2": "Bravo", "p3": "Charlie"}
-        self.gui._sync_start_task = "next-task-03"
-        self.gui._sync_start_nonce = "c" * 32
         self.server = Mock(room_code="ABC123", host_id="host")
-        self.server.audit_results.return_value = {} if reports is None else reports
+        self.server.audit_results.return_value = {}
         self.gui._sync_server = self.server
         self.gui.follower.last_round_result = (self.task, "all ok")
-        self.backend.validate_finalized_capture = Mock(return_value=types.SimpleNamespace(
-            passed=True, target="actual-capture/" + self.task, error="", cancelled=False))
+        self.backend.validate_finalized_capture = Mock(side_effect=AssertionError("check-pass removed"))
         self.gui.finish_validation = Mock(wraps=self.gui.finish_validation)
-        self.gui.record_task_completion = Mock(return_value=("recorded", None))
+        self.gui.record_task_completion = Mock(return_value=("recorded", "round-03"))
+        self.gui.select_task_id = Mock()
         self.gui.batch_complete = Mock(return_value=False)
         self.gui.cooldown_tick = Mock()
         self.progress_before = copy.deepcopy(self.gui.progress)
-
-    @staticmethod
-    def passing_players():
-        return {player: dict(passed=True, error="") for player in ("p1", "p2", "p3")}
 
     def finish_verdict(self):
         args = self.gui.finish_validation.call_args.args
         self.assertEqual(args[:2], (0, self.task))
         return args[2:5]
 
-    def test_player_local_failure_blocks_host_completion_despite_native_all_ok(self):
-        reports = self.passing_players()
-        reports["p2"] = dict(passed=False, error="raw/input_events.csv row 19: UNBOUND_KEY")
-        self.host(reports)
-        self.gui.run_post_capture_validation(self.task, 0)
-        passed, native_all_ok, error = self.finish_verdict()
-        self.assertFalse(passed)
-        self.assertTrue(native_all_ok)
-        self.assertIn("Bravo", error)
-        self.assertIn("UNBOUND_KEY", error)
-        self.gui.record_task_completion.assert_not_called()
-        self.assertEqual(self.gui.progress, self.progress_before)
-        self.assertNotIn(self.task, self.gui.announced_all_ok)
-        self.backend.cleanup_all_odx.assert_not_called()
-
-    def test_host_waits_for_all_player_reports_for_the_saved_round_nonce(self):
+    def test_host_completes_and_fills_next_task_directly_on_native_all_ok(self):
         self.host()
-        observed = []
-
-        def reports_arrive():
-            observed.append(self.gui.record_task_completion.call_count)
-            self.server.audit_results.return_value = self.passing_players()
-
-        self.on_sleep = reports_arrive
         self.gui.run_post_capture_validation(self.task, 0)
-        self.assertTrue(observed, "Host must wait instead of using native ALL OK alone")
-        self.assertTrue(all(count == 0 for count in observed))
         self.assertEqual(self.finish_verdict(), (True, True, None))
         self.gui.record_task_completion.assert_called_once_with(self.task)
-        self.assertTrue(self.server.audit_results.call_args_list)
-        for call in self.server.audit_results.call_args_list:
-            self.assertEqual(call.args, (self.task, self.nonce))
+        self.gui.select_task_id.assert_called_once_with("round-03")
+        self.server.audit_results.assert_not_called()
+        self.backend.validate_finalized_capture.assert_not_called()
 
-    def test_missing_player_report_times_out_without_claiming_progress(self):
-        self.host({"p1": dict(passed=True, error="")})
+    def test_host_waits_for_native_all_ok_before_advancing_progress(self):
+        self.host()
+        self.gui.follower.last_round_result = (self.task, "ok")
+        observed = []
+
+        def all_ok_arrives():
+            observed.append(self.gui.record_task_completion.call_count)
+            self.gui.follower.last_round_result = (self.task, "all ok")
+
+        self.on_sleep = all_ok_arrives
+        self.gui.run_post_capture_validation(self.task, 0)
+        self.assertEqual(observed, [0])
+        self.assertEqual(self.finish_verdict(), (True, True, None))
+        self.gui.record_task_completion.assert_called_once_with(self.task)
+
+    def test_host_native_failure_does_not_claim_progress(self):
+        self.host()
+        self.gui.follower.last_round_result = (self.task, "RECORD AGAIN · Bravo: not done")
         self.gui.run_post_capture_validation(self.task, 0)
         passed, native_all_ok, error = self.finish_verdict()
         self.assertFalse(passed)
-        self.assertTrue(native_all_ok)
+        self.assertFalse(native_all_ok)
         self.assertIn("Bravo", error)
         self.gui.record_task_completion.assert_not_called()
         self.assertEqual(self.gui.progress, self.progress_before)
-        self.assertLessEqual(self.server.audit_results.call_count, 605)
+        self.backend.cleanup_all_odx.assert_not_called()
 
-    def test_disconnected_player_cannot_disappear_from_the_round_audit_requirement(self):
-        self.host({"p1": dict(passed=True, error=""), "p3": dict(passed=True, error="")})
-        self.gui.tracker.latest_data["members"] = [member for member in self.gui.tracker.latest_data["members"]
-                                                    if member.get("player_id") != "p2"]
-        self.gui.run_post_capture_validation(self.task, 0)
-        passed, native_all_ok, error = self.finish_verdict()
-        self.assertFalse(passed)
-        self.assertTrue(native_all_ok)
-        self.assertIn("Bravo", error)
-        self.gui.record_task_completion.assert_not_called()
-
-    def player(self, acknowledged=True):
+    def player(self):
         self.clock()
         self.gui.current_mode = self.gui.view_mode = "PLAYER"
         self.gui._sync_required = True
@@ -127,76 +102,66 @@ class GuiAuditSyncTests(unittest.TestCase):
         self.gui._player_validation_token = (0, self.task, 1)
         self.gui.is_validating = True
         self.gui._player_ready_after_round = None
-        self.gui._shared_audit_rounds = {}
         self.gui.follower.last_round_result = (self.task, "all ok")
         self.gui.auto_ready_player_next_round = Mock()
-        self.client = Mock(instance_id=self.instance, last_error=None, last_audit_error="Host not reachable")
-        self.client.report_audit.return_value = acknowledged
+        self.client = Mock(instance_id=self.instance, last_error=None)
         self.gui._sync_client = self.client
-        self.gui.remember_shared_audit_round(
-            dict(task_id=self.task, start_request_id=self.nonce, phase="recording"), self.client, self.instance)
-        # A newer settings snapshot must not retarget the completed round report.
-        self.gui._shared_settings = dict(task_id="next-task-03", start_request_id="c" * 32)
 
-    def run_report_worker(self):
-        self.assertTrue(fixture.DeferredThread.created, "Audit reporting must run off the UI thread")
-        fixture.DeferredThread.created[-1].run()
-
-    def test_player_waits_for_report_ack_before_ready_and_uses_cached_task_nonce(self):
+    def test_player_readies_immediately_on_native_all_ok_without_reporting_audit(self):
         self.player()
         self.gui.finish_player_validation(0, self.task, 1, True)
-        self.assertTrue(self.gui.is_validating)
-        self.gui.auto_ready_player_next_round.assert_not_called()
-        self.client.report_audit.assert_not_called()
-        self.run_report_worker()
-        self.client.report_audit.assert_called_once()
-        call = self.client.report_audit.call_args
-        self.assertEqual(call.args[:4], (self.task, self.nonce, "p1", True))
         self.assertFalse(self.gui.is_validating)
+        self.client.report_audit.assert_not_called()
         self.gui.auto_ready_player_next_round.assert_called_once()
+        self.assertEqual(self.gui._player_ready_after_round, (0, 1, self.task))
 
-    def test_player_reports_local_key_failure_and_never_readies(self):
+    def test_player_without_native_all_ok_never_readies(self):
         self.player()
-        reason = "raw/input_events.csv row 19: UNBOUND_KEY"
-        self.gui.finish_player_validation(0, self.task, 1, False, error=reason)
-        self.run_report_worker()
-        self.client.report_audit.assert_called_once()
-        call = self.client.report_audit.call_args
-        self.assertEqual(call.args[:4], (self.task, self.nonce, "p1", False))
-        self.assertIn(reason, str(call))
+        self.gui.follower.last_round_result = (self.task, "RECORD AGAIN · p1: failed")
+        self.gui.finish_player_validation(0, self.task, 1, True)
         self.assertTrue(self.gui._player_validation_failed)
         self.assertIsNone(self.gui._player_ready_after_round)
         self.gui.auto_ready_player_next_round.assert_not_called()
+        self.client.report_audit.assert_not_called()
         self.backend.cleanup_all_odx.assert_not_called()
 
-    def test_unacknowledged_player_pass_cannot_enable_ready(self):
-        self.player(acknowledged=False)
-        self.gui.finish_player_validation(0, self.task, 1, True)
-        self.run_report_worker()
-        self.assertGreater(self.client.report_audit.call_count, 1)
-        self.assertLessEqual(self.client.report_audit.call_count, 305)
-        self.gui.auto_ready_player_next_round.assert_not_called()
-        self.assertIsNone(self.gui._player_ready_after_round)
-
-    def test_replaced_sync_client_cannot_receive_an_old_round_report(self):
+    def test_stale_connection_generation_cannot_ready_old_round(self):
         self.player()
-        self.gui.finish_player_validation(0, self.task, 1, True)
-        replacement = Mock(instance_id="d" * 32)
-        self.gui._sync_client = replacement
-        self.run_report_worker()
-        self.client.report_audit.assert_not_called()
-        replacement.report_audit.assert_not_called()
-        self.gui.auto_ready_player_next_round.assert_not_called()
-
-    def test_stale_connection_generation_cannot_publish_or_ready_old_audit(self):
-        self.player()
-        self.gui.finish_player_validation(0, self.task, 1, True)
         self.gui._player_connection_generation += 1
-        self.run_report_worker()
-        self.client.report_audit.assert_not_called()
+        self.gui.finish_player_validation(0, self.task, 1, True)
         self.gui.auto_ready_player_next_round.assert_not_called()
         self.assertIsNone(self.gui._player_ready_after_round)
-        self.backend.cleanup_all_odx.assert_not_called()
+
+    def test_reset_batch_params_resets_var_autoincrement_and_host_exit_disables_start(self):
+        self.gui.var_autoincrement = types.SimpleNamespace(set=Mock(), get=Mock(return_value=False))
+        self.gui.reset_batch_params_to_default()
+        self.gui.var_autoincrement.set.assert_called_once_with(True)
+
+        self.gui.odx_opened = True
+        self.gui.host_odx_exited(0xC0000005)
+        self.assertFalse(self.gui.odx_opened)
+        self.assertEqual(self.gui.btn_host_start.options["state"], "disabled")
+        self.assertIn("0xC0000005", self.gui.lbl_host_status.options["text"])
+
+    def test_finish_settings_fetch_applies_envelope_despite_stale_error_and_avoids_ready_spam(self):
+        self.player()
+        self.gui.is_validating = False
+        self.gui._player_validation_token = None
+        self.gui._sync_key = ("ABC123", "host", "")
+        self.gui._player_ready_confirmed_round = (0, 1)
+        self.gui.tracker.latest_data["members"][1].update(player_id="p1", ready=True)
+        self.gui._sync_client.last_error = "transient timeout"
+        envelope = dict(
+            revision=2,
+            instance_id=self.instance,
+            settings=dict(task_id="round-03", phase="idle", target_duration=240,
+                          game_selection="arma-reforger", record_audio=True, test_mode=False),
+        )
+        self.gui.finish_settings_fetch(self.gui._sync_key, 0, self.gui._sync_client, envelope)
+        self.assertEqual(self.gui._shared_settings.get("task_id"), "round-03")
+        self.assertEqual(self.gui._sync_applied_revision, 2)
+        # Already confirmed ready for (0, 1) -> must not spam auto_ready again.
+        self.gui.auto_ready_player_next_round.assert_not_called()
 
 
 if __name__ == "__main__":

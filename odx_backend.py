@@ -33,20 +33,45 @@ from enum import Enum
 WM_HOTKEY = 0x0312
 HOTKEY_ID = 1
 
-# Orchestrator Constants
-ORCHESTRATOR_URL = "https://13-251-211-134.sslip.io"
-ACCESS_KEY = "ygYmQNO5WfHbaUn0w1hMVg4ESu8nTEhd"
+# Orchestrator Constants (read dynamically from Odx's bin/odx-capture.json or env; no hardcoded secret)
+ORCHESTRATOR_URL = ""
+ACCESS_KEY = ""
 
 TOOL_DIR = os.path.abspath(os.path.dirname(__file__))
 
 import odx_runtime as _runtime
-from odx_runtime import get_odx_file_version, register_managed_process, setup_process_protection
+from odx_runtime import (get_odx_file_version, register_managed_process,
+                         setup_process_protection, unregister_managed_process)
 
 def find_all_odx_roots():
     return _runtime.find_all_odx_roots(TOOL_DIR)
 
 def get_odx_root():
     return _runtime.resolve_odx_root(TOOL_DIR)
+
+def _load_odx_capture_settings(root=None):
+    """Read orchestrator URL and access key from the installed Odx package."""
+    url = os.environ.get("ODX_ORCHESTRATOR_URL", "").strip()
+    key = os.environ.get("ODX_ACCESS_KEY", "").strip()
+    target_root = root or ODX_ROOT
+    candidates = [os.path.join(target_root, "bin", "odx-capture.json")]
+    for _, candidate in find_all_odx_roots():
+        cfg = os.path.join(candidate, "bin", "odx-capture.json")
+        if cfg not in candidates:
+            candidates.append(cfg)
+    for cfg_path in candidates:
+        if url and key:
+            break
+        try:
+            if os.path.isfile(cfg_path):
+                with open(cfg_path, "r", encoding="utf-8-sig") as stream:
+                    data = json.load(stream)
+                if isinstance(data, dict):
+                    url = url or str(data.get("orchestrator") or "").strip()
+                    key = key or str(data.get("access_key") or "").strip()
+        except (OSError, ValueError, TypeError):
+            continue
+    return url, key
 
 def get_odx_version_display():
     # Report this process's selected engine, even if another package appears.
@@ -64,6 +89,7 @@ def get_odx_version_display():
     return "chưa xác định"
 
 ODX_ROOT = get_odx_root()
+ORCHESTRATOR_URL, ACCESS_KEY = _load_odx_capture_settings(ODX_ROOT)
 
 try:
     from odx_logger import log_event, export_debug_logs
@@ -89,16 +115,19 @@ def cleanup_all_odx(kill_gui=True, *, tool_closing=False):
 # ======================================================================
 def sync_system_clock():
     """Tu dong dong bo thoi gian he thong voi NTP server (time.windows.com)."""
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     odx_bin = os.path.join(ODX_ROOT, "bin", "odx.exe")
     if os.path.exists(odx_bin):
         try:
-            res = subprocess.run([odx_bin, "clock-sync", "--server", "time.windows.com"], capture_output=True, text=True, timeout=8)
+            res = subprocess.run([odx_bin, "clock-sync", "--server", "time.windows.com"],
+                                 capture_output=True, text=True, timeout=8, creationflags=no_window)
             if res.returncode == 0:
                 return True, "Da dong bo NTP qua Odx Engine (time.windows.com)"
         except Exception:
             pass
     try:
-        result = subprocess.run(["w32tm", "/resync"], capture_output=True, text=True, timeout=8)
+        result = subprocess.run(["w32tm", "/resync"], capture_output=True, text=True,
+                                timeout=8, creationflags=no_window)
         if result.returncode == 0:
             return True, "Da dong bo thoi gian Windows Time Service"
     except Exception:
@@ -155,7 +184,8 @@ def is_game_running(proc_name="ArmaReforgerSteam"):
     # Native enumeration can be unavailable in a restricted Windows session.
     try:
         import csv
-        result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=3)
+        result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                                timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode == 0:
             for row in csv.reader(result.stdout.splitlines()):
                 if len(row) >= 2 and row[1].isdigit() and row[0].strip().lower() in accepted:
@@ -329,9 +359,7 @@ def set_clipboard(text):
     transferred = False
     try:
         user, kernel = _clipboard_apis()
-        owner = kernel.GetConsoleWindow()
-        if not owner:
-            raise OSError("No native clipboard owner window; use PowerShell fallback")
+        owner = kernel.GetConsoleWindow() or None
         raw = (text + "\0").encode("utf-16le")
         memory = kernel.GlobalAlloc(0x0042, len(raw))
         if memory:
@@ -361,7 +389,9 @@ def set_clipboard(text):
                 pass
 
     try:
-        result = subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value " + _ps_literal(text)], capture_output=True, timeout=2)
+        result = subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value " + _ps_literal(text)],
+                                capture_output=True, timeout=2,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return result.returncode == 0
     except Exception:
         return False
@@ -388,7 +418,9 @@ def get_clipboard():
     except Exception:
         pass
     try:
-        result = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard"], capture_output=True, text=True, timeout=2)
+        result = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard"],
+                                capture_output=True, text=True, timeout=2,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode == 0 and result.stdout:
             return result.stdout.rstrip("\r\n")
     except Exception:
@@ -476,6 +508,9 @@ def run_ps_script(ps_code, timeout=5):
             except (OSError, subprocess.SubprocessError):
                 pass
         return None
+    finally:
+        if process is not None and process.poll() is not None:
+            unregister_managed_process(process)
 
 
 # These choices belong to the exact Odx window that this tool configured. Never
@@ -911,6 +946,23 @@ def _task_capture_roots():
             if key not in seen:
                 seen.add(key)
                 result.append(path)
+    # Include a custom native output folder if explicitly configured in odx-app.json.
+    try:
+        appdata_json = os.path.expandvars(r"%APPDATA%\Odx\odx-app.json")
+        if os.path.isfile(appdata_json):
+            with open(appdata_json, "r", encoding="utf-8-sig") as stream:
+                cfg = json.load(stream)
+            if isinstance(cfg, dict):
+                for field in ("OutputDir", "CapturesDir", "CaptureDir"):
+                    custom = cfg.get(field)
+                    if isinstance(custom, str) and custom.strip() and os.path.isabs(custom.strip()):
+                        clean_dir = os.path.normpath(custom.strip())
+                        key = os.path.normcase(os.path.abspath(clean_dir))
+                        if key not in seen and os.path.isdir(clean_dir):
+                            seen.add(key)
+                            result.append(clean_dir)
+    except (OSError, ValueError, TypeError):
+        pass
     return result
 
 
@@ -974,6 +1026,25 @@ def get_next_available_fix_task_id(task_id):
 _task_request_lock = threading.Lock()
 _task_injection_lock = threading.Lock()
 _task_request_generation = 0
+_player_info_request_lock = threading.Lock()
+_player_info_injection_lock = threading.Lock()
+_player_info_generation = 0
+
+
+def _update_native_app_json(updates):
+    appdata_json = os.path.expandvars(r"%APPDATA%\Odx\odx-app.json")
+    with _capture_test_mode_lock:
+        try:
+            data = {}
+            if os.path.exists(appdata_json):
+                with open(appdata_json, "r", encoding="utf-8-sig") as f:
+                    loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        data = loaded
+            data.update(updates)
+            _write_capture_test_json(appdata_json, data)
+        except Exception:
+            pass
 
 
 def set_task_box(task_id):
@@ -982,19 +1053,8 @@ def set_task_box(task_id):
     with _task_request_lock:
         _task_request_generation += 1
         generation = _task_request_generation
-    # 1. Cap nhat file config odx-app.json
-    appdata_json = os.path.expandvars(r"%APPDATA%\Odx\odx-app.json")
-    try:
-        data = {}
-        if os.path.exists(appdata_json):
-            with open(appdata_json, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        data["Task"] = str(task_id)
-        os.makedirs(os.path.dirname(appdata_json), exist_ok=True)
-        with open(appdata_json, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception:
-        pass
+    # 1. Cap nhat file config odx-app.json (atomic + UTF-8 BOM safe)
+    _update_native_app_json({"Task": str(task_id)})
 
     # 2. Clipboard nhanh 0.1ms
     set_clipboard(task_id)
@@ -1004,49 +1064,19 @@ def set_task_box(task_id):
         ps_template = """
         Add-Type -AssemblyName UIAutomationClient
         Add-Type -AssemblyName UIAutomationTypes
-        Add-Type -AssemblyName System.Windows.Forms
         $taskValue = '__TASK_ID__'
 
-        $root = [System.Windows.Automation.AutomationElement]::RootElement
-        $win = $null
-
-        $cName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Odx Capture')
         $win = Get-OwnedOdxMainWindow
-
-        if (-not $win) {
-            $procs = Get-Process -Id $script:OdxTargetPid -ErrorAction SilentlyContinue
-            foreach ($p in $procs) {
-                if ($p.MainWindowHandle -eq $script:OdxTargetHwnd) {
-                    try {
-                        $win = (Get-OwnedOdxMainWindow)
-                        if ($win) { break }
-                    } catch {}
-                }
-            }
-        }
-
         if ($win) {
             $cId = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'TaskBox')
             $elem = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cId)
             if ($elem) {
-                $setOk = $false
                 try {
                     $vp = $elem.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
                     if ($vp) {
                         $vp.SetValue($taskValue)
-                        $setOk = $true
                     }
                 } catch {}
-                if (-not $setOk) {
-                    try {
-                        [System.Windows.Forms.Clipboard]::SetText($taskValue)
-                        $elem.SetFocus()
-                        Start-Sleep -Milliseconds 30
-                        [System.Windows.Forms.SendKeys]::SendWait('^a')
-                        Start-Sleep -Milliseconds 20
-                        [System.Windows.Forms.SendKeys]::SendWait('^v')
-                    } catch {}
-                }
                 for ($attempt = 0; $attempt -lt 15; $attempt++) {
                     try {
                         $actual = $elem.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
@@ -1083,97 +1113,72 @@ def set_task_box(task_id):
 
 def set_player_info(player_id=None, player_name=None):
     """Cap nhat player_id va player_name vao file config odx-app.json va tu dong dien vao PlayerBox/NameBox tren Odx Capture."""
-    appdata_json = os.path.expandvars(r"%APPDATA%\Odx\odx-app.json")
-    try:
-        data = {}
-        if os.path.exists(appdata_json):
-            with open(appdata_json, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        if player_id is not None:
-            data["PlayerId"] = str(player_id)
-        if player_name is not None:
-            data["PlayerName"] = str(player_name)
-        os.makedirs(os.path.dirname(appdata_json), exist_ok=True)
-        with open(appdata_json, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception:
-        pass
+    global _player_info_generation
+    with _player_info_request_lock:
+        _player_info_generation += 1
+        generation = _player_info_generation
+    updates = {}
+    if player_id is not None:
+        updates["PlayerId"] = str(player_id)
+    if player_name is not None:
+        updates["PlayerName"] = str(player_name)
+    if updates:
+        _update_native_app_json(updates)
 
     def _inject_uia():
         ps_template = """
         Add-Type -AssemblyName UIAutomationClient
         Add-Type -AssemblyName UIAutomationTypes
-        Add-Type -AssemblyName System.Windows.Forms
 
-        $root = [System.Windows.Automation.AutomationElement]::RootElement
-        $win = $null
-
-        $cName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Odx Capture')
         $win = Get-OwnedOdxMainWindow
-
-        if (-not $win) {
-            $procs = Get-Process -Id $script:OdxTargetPid -ErrorAction SilentlyContinue
-            foreach ($p in $procs) {
-                if ($p.MainWindowHandle -eq $script:OdxTargetHwnd) {
-                    try {
-                        $win = (Get-OwnedOdxMainWindow)
-                        if ($win) { break }
-                    } catch {}
-                }
-            }
-        }
-
         if ($win) {
+            $hasPid = __HAS_PID__
+            $hasName = __HAS_NAME__
             $pidVal = '__PLAYER_ID__'
             $pnameVal = '__PLAYER_NAME__'
 
-            if ($pidVal -ne 'NONE') {
+            if ($hasPid) {
                 $cP = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'PlayerBox')
                 $elemP = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cP)
                 if ($elemP) {
                     try {
                         $vpP = $elemP.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-                        $vpP.SetValue($pidVal)
-                    } catch {
-                        try {
-                            $elemP.SetFocus()
-                            Start-Sleep -Milliseconds 30
-                            [System.Windows.Forms.SendKeys]::SendWait('^a')
-                            Start-Sleep -Milliseconds 20
-                            [System.Windows.Forms.Clipboard]::SetText($pidVal)
-                        [System.Windows.Forms.SendKeys]::SendWait('^v')
-                        } catch {}
-                    }
+                        if ($vpP) { $vpP.SetValue($pidVal) }
+                    } catch {}
                 }
             }
 
-            if ($pnameVal -ne 'NONE') {
+            if ($hasName) {
                 $cN = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'NameBox')
                 $elemN = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cN)
                 if ($elemN) {
                     try {
                         $vpN = $elemN.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-                        $vpN.SetValue($pnameVal)
-                    } catch {
-                        try {
-                            $elemN.SetFocus()
-                            Start-Sleep -Milliseconds 30
-                            [System.Windows.Forms.SendKeys]::SendWait('^a')
-                            Start-Sleep -Milliseconds 20
-                            [System.Windows.Forms.Clipboard]::SetText($pnameVal)
-                        [System.Windows.Forms.SendKeys]::SendWait('^v')
-                        } catch {}
-                    }
+                        if ($vpN) { $vpN.SetValue($pnameVal) }
+                    } catch {}
                 }
             }
         }
         """
-        p_id_str = str(player_id) if player_id is not None else "NONE"
-        p_name_str = str(player_name) if player_name is not None else "NONE"
-        ps_script = ps_template.replace("'__PLAYER_ID__'", _ps_literal(p_id_str)).replace("'__PLAYER_NAME__'", _ps_literal(p_name_str))
+        p_id_str = str(player_id) if player_id is not None else ""
+        p_name_str = str(player_name) if player_name is not None else ""
+        ps_script = (ps_template
+                     .replace("__HAS_PID__", "$true" if player_id is not None else "$false")
+                     .replace("__HAS_NAME__", "$true" if player_name is not None else "$false")
+                     .replace("'__PLAYER_ID__'", _ps_literal(p_id_str))
+                     .replace("'__PLAYER_NAME__'", _ps_literal(p_name_str)))
         run_ps_script(ps_script, timeout=4)
 
-    threading.Thread(target=_inject_uia, daemon=True).start()
+    def _run_latest():
+        with _player_info_injection_lock:
+            with _player_info_request_lock:
+                if generation != _player_info_generation:
+                    return
+            _inject_uia()
+
+    info_thread = threading.Thread(target=_run_latest, daemon=True)
+    info_thread.start()
+    return info_thread
 
 def _player_join_script(room_code, player_id, player_name, action="inspect", context=None):
     """Read or join through exact owned native controls, never screen input."""
@@ -2181,7 +2186,15 @@ def host_auto_create_room(on_status=None, cancel_event=None, timeout=60, room_co
 
 def send_toggle_hotkey(hwnd=None):
     """Send Odx's F10 start/end command; F11 belongs to tool choices."""
+    from ctypes import wintypes
     user32 = ctypes.windll.user32
+    try:
+        user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+        user32.MapVirtualKeyW.restype = wintypes.UINT
+        user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+        user32.keybd_event.restype = None
+    except AttributeError:
+        pass
     VK_F10 = 0x79
     KEYEVENTF_KEYUP = 0x0002
     scan_code = user32.MapVirtualKeyW(VK_F10, 0)
@@ -2385,9 +2398,12 @@ class _PreparedStopProcess:
                 return None
             self._sequence += 1
             request_id = self._sequence
-            self.process.stdin.write(json.dumps(dict(command=command, request_id=request_id,
-                                                     room=room, player=player)) + '\n')
-            self.process.stdin.flush()
+            try:
+                self.process.stdin.write(json.dumps(dict(command=command, request_id=request_id,
+                                                         room=room, player=player)) + '\n')
+                self.process.stdin.flush()
+            except (OSError, ValueError):
+                return None
             while time.monotonic() < deadline:
                 try:
                     report = self._responses.get(timeout=max(.01, deadline - time.monotonic()))
@@ -2431,6 +2447,8 @@ class _PreparedStopProcess:
                     process.stdout.close()
             except (OSError, ValueError):
                 pass
+            if process.poll() is not None:
+                unregister_managed_process(process)
 
 
 class PreparedRecordingStop:
@@ -2840,7 +2858,7 @@ def _is_live_recorder_process(pid, expected_executable):
         kernel.CloseHandle(process)
 
 
-def get_recording_start_time(task_id):
+def get_recording_start_time(task_id, expected_capture_path=None):
     """Return this owned recorder's true video start on Python's monotonic clock.
 
     Odx logs ``recording ... into`` while its recorder is still preparing for
@@ -2865,7 +2883,9 @@ ConvertTo-Json -InputObject $recorders -Compress
         if not isinstance(records, list):
             return None
         expected_executable = os.path.normcase(os.path.realpath(os.path.join(ODX_ROOT, "bin", "odx.exe")))
-        expected_capture = os.path.normcase(os.path.realpath(os.path.join(ODX_ROOT, "data", "captures", task)))
+        expected_capture = os.path.normcase(os.path.realpath(
+            expected_capture_path or os.path.join(ODX_ROOT, "data", "captures", task)))
+        expected_task_norm = os.path.normcase(task)
         origins = []
         for record in records:
             if not isinstance(record, dict):
@@ -2886,8 +2906,15 @@ ConvertTo-Json -InputObject $recorders -Compress
             output_index, origin_index = arguments.index("--out") + 1, arguments.index("--grid-origin-qpc-ms") + 1
             if output_index >= len(arguments) or origin_index >= len(arguments):
                 continue
-            if os.path.normcase(os.path.realpath(arguments[output_index])) != expected_capture:
-                continue
+            actual_out_raw = arguments[output_index]
+            actual_out = os.path.normcase(os.path.realpath(actual_out_raw))
+            if expected_capture_path:
+                if actual_out != expected_capture:
+                    continue
+            else:
+                if actual_out != expected_capture:
+                    if not os.path.isabs(actual_out_raw) or os.path.normcase(os.path.basename(actual_out)) != expected_task_norm:
+                        continue
             try:
                 origin = float(arguments[origin_index])
             except ValueError:
@@ -3032,7 +3059,19 @@ class LiveLogFollower:
 
         m_armed = re.search(r"armed for (.*)", line)
         if m_armed:
-            self.last_armed = m_armed.group(1).strip()
+            armed_task = m_armed.group(1).strip()
+            self.last_armed = armed_task
+            # A same-named retake must not inherit an earlier round's terminal
+            # result before Odx emits the new "recording ... into" line.
+            self.round_results.pop(armed_task, None)
+            self._round_records.pop(armed_task, None)
+            if self.last_round_result and self.last_round_result[0] == armed_task:
+                self.last_round_result = None
+            if self.last_all_ok == armed_task:
+                self.last_all_ok = None
+            if self.current_stopped and self.current_stopped[0] == armed_task:
+                self.current_stopped = None
+                self.current_stopped_at = None
 
         m_rec = re.search(r"recording (.*?) into\s+(.+)", line)
         if m_rec:
@@ -3062,11 +3101,15 @@ class LiveLogFollower:
                 self.current_stopped_at = _native_log_monotonic_time(line)
             self._clear_terminal_capture_activity(stopped_task)
 
-        m_kept = re.search(r"([a-zA-Z0-9_-]+) done: kept in (.*?); ok", line)
+        m_kept = re.search(r"([a-zA-Z0-9_-]+) done: kept in (.*?);\s*(ok|failed\b.*)", line)
         if m_kept:
-            self.last_round_result = (m_kept.group(1).strip(), "ok")
-            self.last_kept_path = m_kept.group(2).strip()
-            self._remember_capture_path(m_kept.group(1).strip(), self.last_kept_path)
+            kept_task = m_kept.group(1).strip()
+            kept_path = m_kept.group(2).strip()
+            kept_status = m_kept.group(3).strip()
+            self.last_kept_path = kept_path
+            self._remember_capture_path(kept_task, kept_path)
+            if kept_status.casefold() == "ok":
+                self.last_round_result = (kept_task, "ok")
 
         m_cancelled = re.search(r"([a-zA-Z0-9_-]+): round cancelled, recording kept locally only \((.*)\)", line)
         if m_cancelled:
@@ -3224,8 +3267,8 @@ def member_problem(member):
 
 
 def member_is_ready(member, host_id=None, index=0):
-    """Busy capture/save states override Ready without becoming member errors."""
-    if member_problem(member):
+    """Busy capture/save states override Ready; transient problems do not block."""
+    if not isinstance(member, dict):
         return False
     state = str(member.get("state") or "").strip().casefold()
     if state in {"starting", "recording", "saving", "stopping", "processing"}:
@@ -3283,14 +3326,20 @@ def room_member_errors(data, task=None):
     return list(unique.values())
 
 
-def fetch_room_status(room_code, orchestrator_url=ORCHESTRATOR_URL, access_key=ACCESS_KEY):
+def fetch_room_status(room_code, orchestrator_url=None, access_key=None):
     if not room_code:
         return None
     clean_code = str(room_code).strip().upper()
     if not re.fullmatch(r"[A-Z0-9]{6}", clean_code):
         return {"error": "INVALID_CODE", "message": "Room code must contain six ASCII letters or digits"}
+    if orchestrator_url is None or access_key is None:
+        cfg_url, cfg_key = _load_odx_capture_settings(ODX_ROOT)
+        orchestrator_url = orchestrator_url if orchestrator_url is not None else (ORCHESTRATOR_URL or cfg_url)
+        access_key = access_key if access_key is not None else (ACCESS_KEY or cfg_key)
+    if not orchestrator_url:
+        return {"error": "CONFIG_ERROR", "message": "Missing orchestrator URL in bin/odx-capture.json"}
     url = f"{orchestrator_url.rstrip('/')}/rooms/{clean_code}"
-    headers = {"Authorization": f"Bearer {access_key}"}
+    headers = {"Authorization": f"Bearer {access_key}"} if access_key else {}
     ctx = ssl.create_default_context()
     req = urllib.request.Request(url, headers=headers)
     try:
@@ -3339,9 +3388,7 @@ def format_member_table(room_code, host_id, members, max_expected=4):
             is_h = (pid == str(host_id)) or (idx == 0 and not host_id)
             role_tag = "[HOST]  " if is_h else "[PLAYER]"
             
-            if member_problem(m):
-                st = "[!] LOI: " + member_problem(m)
-            elif member_is_ready(m, host_id, idx):
+            if member_is_ready(m, host_id, idx):
                 st = "[✓] SAN SANG (HOST TRUONG NHOM)" if is_h else "[✓] SAN SANG (READY)"
             else:
                 st = "[..] DANG CHO (CHUA SAN SANG)"
@@ -3363,14 +3410,13 @@ def format_hud_roster(room_code, host_id, members, expected=4):
     expected = effective_room_size(members, expected)
     parts = []
     ready_cnt = sum(1 for idx, m in enumerate(members) if member_is_ready(m, host_id, idx))
-    for idx, m in enumerate(members[:4]):
+    for idx, m in enumerate(members):
         pid = str(m.get("player_id", ""))
         name = str(m.get("name") or pid)
         is_h = (pid == str(host_id)) or (idx == 0 and not host_id)
         tag = "[H]" if is_h else ""
-        problem = member_problem(m)
-        mark = "!" if problem else "✓" if member_is_ready(m, host_id, idx) else ".."
-        parts.append(f"{name}{tag}({mark})" + (f": {problem}" if problem else ""))
+        mark = "✓" if member_is_ready(m, host_id, idx) else ".."
+        parts.append(f"{name}{tag}({mark})")
     
     joined = " | ".join(parts) if parts else "Dang ket noi..."
     return f"[{room_code}] {joined} [{ready_cnt}/{expected} READY]  [F10: BAT DAU]"
@@ -3449,7 +3495,6 @@ class RoomTracker:
                     data = dict(data)
                     if self.follower is not None:
                         self.follower.check_new_lines()
-                        data["_round_errors"] = self.follower.get_round_errors()
                     self.latest_data = data
                     self.last_error = None
                     self.last_success_at = time.monotonic()
@@ -3457,8 +3502,7 @@ class RoomTracker:
                     members = data.get("members", [])
                     expected = effective_room_size(members, self.expected_players)
                     
-                    sig = (f"{host_id}:" + ",".join(f"{m.get('player_id')}:{m.get('ready')}:{m.get('state')}:{member_problem(m)}" for m in members)
-                           + ":" + json.dumps(data.get("_round_errors", []), sort_keys=True, ensure_ascii=False))
+                    sig = f"{host_id}:" + ",".join(f"{m.get('player_id')}:{m.get('ready')}:{m.get('state')}" for m in members)
                     sig_changed = (sig != self.last_sig)
                     if sig_changed:
                         self.last_sig = sig
@@ -3467,7 +3511,7 @@ class RoomTracker:
                             self.table_printed = True
                         else:
                             ready_cnt = sum(1 for idx, m in enumerate(members) if member_is_ready(m, host_id, idx))
-                            m_sum = " | ".join(f"{m.get('name') or m.get('player_id')}:{'!' if member_problem(m) else '✓' if member_is_ready(m, host_id, idx) else '..'}" for idx, m in enumerate(members[:4]))
+                            m_sum = " | ".join(f"{m.get('name') or m.get('player_id')}:{'✓' if member_is_ready(m, host_id, idx) else '..'}" for idx, m in enumerate(members))
                             self._write_console(f"\r>> [REAL-TIME PHONG {self.room_code}] ({ready_cnt}/{expected} SAN SANG) [{m_sum}]  ")
 
                         if self.on_change_callback:
@@ -3481,11 +3525,8 @@ class RoomTracker:
                         if sig_changed or getattr(self, "_force_hud_update", False):
                             self._force_hud_update = False
                             hud_text = format_hud_roster(self.room_code, host_id, members, self.expected_players)
-                            errors = room_member_errors(data)
-                            if errors:
-                                hud_text = "ODX BÁO LỖI: " + "; ".join(format_room_error(item) for item in errors) + " | " + hud_text
                             all_ready = self.is_all_ready(self.expected_players)
-                            fg = "#EF4444" if errors else "#A7F3D0" if all_ready else "#FCD34D"
+                            fg = "#A7F3D0" if all_ready else "#FCD34D"
                             self.overlay.show_roster_hud(hud_text, fg, roster=True)
                 else:
                     message = (data.get("message") or data.get("error")) if isinstance(data, dict) else None

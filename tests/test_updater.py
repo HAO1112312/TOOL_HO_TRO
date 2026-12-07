@@ -137,6 +137,14 @@ class UpdaterTests(unittest.TestCase):
         self.assertTrue(error)
         network.assert_not_called()
 
+    def test_is_newer_version_consistent_between_version_code_and_semver(self):
+        self.assertTrue(updater._is_newer_version({"version": "3.2.25", "version_code": 3225},
+                                                  {"version": "3.2.25", "version_code": 3226}))
+        self.assertFalse(updater._is_newer_version({"version": "3.2.25", "version_code": 3225},
+                                                   {"version": "3.2.25", "version_code": 3225}))
+        self.assertTrue(updater._is_newer_version({"version": "3.2.25", "version_code": 0},
+                                                  {"version": "3.2.26", "version_code": 0}))
+
 
 if __name__ == "__main__":
     unittest.main()

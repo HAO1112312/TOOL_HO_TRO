@@ -48,13 +48,16 @@ class RoomCountTests(unittest.TestCase):
         self.assertIn('[3/4 READY]', backend.format_hud_roster('ABC123', 'host', members, 4))
         self.assertIn('Dang cho nguoi choi thu 4', backend.format_member_table('ABC123', 'host', members, 4))
 
-    def test_joined_peer_problem_blocks_even_when_native_ready_is_true(self):
+    def test_joined_peer_problem_does_not_block_or_show_error_alerts(self):
         members = self.members()
         members[-1]['problem'] = 'audio missing'
-        self.assertFalse(self.tracker(members, 1).is_all_ready(1))
+        self.assertTrue(self.tracker(members, 1).is_all_ready(1))
         table = backend.format_member_table('ABC123', 'host', members, 1)
-        self.assertIn('LOI: audio missing', table)
-        self.assertNotIn('SAN SANG 100%', table)
+        self.assertNotIn('LOI:', table)
+        self.assertIn('SAN SANG 100%', table)
+        hud = backend.format_hud_roster('ABC123', 'host', members, 1)
+        self.assertNotIn('(!)', hud)
+        self.assertNotIn('ODX BÁO LỖI', hud)
 
     def test_stale_status_still_cannot_authorize_a_ready_room(self):
         tracker = self.tracker(self.members(), 1)

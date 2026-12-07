@@ -237,7 +237,7 @@ class BackgroundHostStopNativeTests(unittest.TestCase):
                         user.DispatchMessageW(ctypes.byref(message))
                     time.sleep(.01)
                 self.assertEqual(events, [], "Stopping must never activate Odx")
-                self.assertNotIn(user.GetForegroundWindow(), {context[0], read_state().get("cover_hwnd")},
+                self.assertNotIn(user.GetForegroundWindow(), {w for w in (context[0], read_state().get("cover_hwnd")) if w},
                                  "Stopping must not activate either synthetic fixture window")
                 self.assertEqual(bool(user.IsIconic(context[0])), original_minimized)
                 after_rect = wintypes.RECT()
