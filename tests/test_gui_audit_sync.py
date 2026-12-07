@@ -163,6 +163,55 @@ class GuiAuditSyncTests(unittest.TestCase):
         # Already confirmed ready for (0, 1) -> must not spam auto_ready again.
         self.gui.auto_ready_player_next_round.assert_not_called()
 
+    def test_amrf_s01_to_s15_suffix_flow_and_start_num_sync(self):
+        self.gui.var_autoincrement = types.SimpleNamespace(set=Mock(), get=Mock(return_value=True))
+        self.gui.combo_batch.delete(0, "end")
+        self.gui.combo_batch.insert(0, "AMRF-518-")
+        self.gui.reset_batch_params_to_default()
+        self.gui.task_id_override = None
+        self.gui.update_task_id_preview()
+        self.assertEqual(self.gui.ent_subtask.get(), "S01")
+        self.assertEqual(self.gui.active_task_id, "AMRF-518-S01")
+
+        # Complete S01 through S14 -> advances S02 .. S15 and keeps ent_subtask/ent_start_num in sync.
+        for idx in range(1, 15):
+            current_task = f"AMRF-518-S{idx:02d}"
+            expected_next = f"AMRF-518-S{idx + 1:02d}"
+            result, next_task = self.gui.record_task_completion(current_task)
+            self.assertEqual(result, "saved")
+            self.assertEqual(next_task, expected_next)
+            self.gui.select_task_id(next_task)
+            self.assertEqual(self.gui.active_task_id, expected_next)
+            self.assertEqual(self.gui.ent_subtask.get(), f"S{idx + 1:02d}")
+            self.assertEqual(self.gui.ent_start_num.get(), str(idx + 1))
+
+        # Lowercase prefix preserved when edited in Số:
+        self.gui.ent_subtask.delete(0, "end")
+        self.gui.ent_subtask.insert(0, "s01")
+        self.gui.ent_start_num.delete(0, "end")
+        self.gui.ent_start_num.insert(0, "5")
+        self.gui.on_start_num_changed()
+        self.assertEqual(self.gui.ent_subtask.get(), "s05")
+        self.assertEqual(self.gui.active_task_id, "AMRF-518-s05")
+
+        # Completing a -fix retake still advances S05 -> S06 cleanly.
+        self.gui.select_task_id("AMRF-518-s05-fix1")
+        self.assertEqual(self.gui.ent_subtask.get(), "s05")
+        self.assertEqual(self.gui.ent_start_num.get(), "5")
+
+    def test_player_roster_triggers_instant_auto_ready_after_all_ok(self):
+        self.player()
+        self.gui.p_slot_labels = [fixture.Widget() for _ in range(4)]
+        self.gui.tracker.latest_data["current_session"] = {"task": self.task}
+        self.gui.tracker.latest_data["members"][1].update(player_id="p1", ready=False)
+        self.gui.finish_player_validation(0, self.task, 1, True)
+        self.assertEqual(self.gui._player_ready_after_round, (0, 1, self.task))
+        self.gui.auto_ready_player_next_round.reset_mock()
+        # Once session clears on next tracker tick, update_player_roster triggers Ready immediately.
+        self.gui.tracker.latest_data["current_session"] = None
+        self.gui.update_player_roster(0, "host", self.gui.tracker.latest_data["members"])
+        self.gui.auto_ready_player_next_round.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

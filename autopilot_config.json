@@ -1,14 +1,15 @@
 {
   "role": "host",
   "batches": [
+    "AMRF-518-",
+    "AMRF-156-",
     "batch1-ASRM",
     "batch2-ASRM",
-    "asm-s221-",
-    "AMRF-156-"
+    "asm-s221-"
   ],
-  "current_batch": "asm-s221-",
-  "sub_task": "01",
-  "task_prefix": "asm-s221-",
+  "current_batch": "AMRF-518-",
+  "sub_task": "S01",
+  "task_prefix": "AMRF-518-",
   "start_index": 1,
   "start_num": 1,
   "total_tasks": 15,

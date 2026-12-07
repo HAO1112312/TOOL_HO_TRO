@@ -192,9 +192,9 @@ class OdxAutoPilotGUI:
         self.task_id_override = self.config.get("task_id_override") or None
         self.progress = self.load_progress()
 
-        self.batch_list = list(self.config.get("batches", ["batch1-ASRM", "batch2-ASRM", "asm-s221-", "AMRF-156-"]))
-        self.current_batch = self.config.get("current_batch", self.batch_list[0] if self.batch_list else "batch1-ASRM")
-        self.sub_task = str(self.config.get("sub_task", "01"))
+        self.batch_list = list(self.config.get("batches", ["AMRF-518-", "AMRF-156-", "batch1-ASRM", "batch2-ASRM", "asm-s221-"]))
+        self.current_batch = self.config.get("current_batch", self.batch_list[0] if self.batch_list else "AMRF-518-")
+        self.sub_task = str(self.config.get("sub_task", "S01"))
 
         # Build UI
         self.create_widgets()
@@ -217,15 +217,15 @@ class OdxAutoPilotGUI:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close_window)
 
     def load_config(self):
-        default_batches = ["batch1-ASRM", "batch2-ASRM", "asm-s221-", "AMRF-156-"]
+        default_batches = ["AMRF-518-", "AMRF-156-", "batch1-ASRM", "batch2-ASRM", "asm-s221-"]
         default_cfg = {
             "player_id": "hao",
             "player_name": "Hao",
             "host_id": "puer",
             "host_name": "Puer",
             "batches": default_batches,
-            "current_batch": "batch1-ASRM",
-            "sub_task": "01",
+            "current_batch": "AMRF-518-",
+            "sub_task": "S01",
             "start_num": 1,
             "total_tasks": 15,
             "auto_increment": True,
@@ -247,7 +247,7 @@ class OdxAutoPilotGUI:
                     if "sub_task" not in data:
                         s_idx = data.get("start_index") or data.get("start_num") or 1
                         digits = data.get("digits", 2)
-                        data["sub_task"] = str(s_idx).zfill(digits)
+                        data["sub_task"] = f"S{str(s_idx).zfill(digits)}"
                     if "auto_increment" not in data:
                         data["auto_increment"] = True
                     default_cfg.update(data)
@@ -637,7 +637,7 @@ class OdxAutoPilotGUI:
 
         tk.Label(t_row2, text="Task con:", font=("Segoe UI", 9, "bold"), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left")
         self.ent_subtask = tk.Entry(t_row2, font=("Consolas", 10), width=9, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
-        self.ent_subtask.insert(0, str(self.config.get("sub_task", "01")))
+        self.ent_subtask.insert(0, str(self.config.get("sub_task", "S01")))
         self.ent_subtask.pack(side="left", padx=4)
         self.ent_subtask.bind("<KeyRelease>", self._schedule_task_preview)
         self.ent_subtask.bind("<FocusOut>", self.update_task_id_preview)
@@ -647,8 +647,8 @@ class OdxAutoPilotGUI:
         self.ent_start_num = tk.Entry(t_row2, font=("Consolas", 10), width=4, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
         self.ent_start_num.insert(0, str(self.config.get("start_num", 1)))
         self.ent_start_num.pack(side="left", padx=3)
-        self.ent_start_num.bind("<KeyRelease>", self._schedule_task_preview)
-        self.ent_start_num.bind("<FocusOut>", self.update_task_id_preview)
+        self.ent_start_num.bind("<KeyRelease>", self._schedule_start_num_sync)
+        self.ent_start_num.bind("<FocusOut>", self.on_start_num_changed)
 
         tk.Label(t_row2, text="Tổng:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(6, 2))
         self.ent_total = tk.Entry(t_row2, font=("Consolas", 10), width=4, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
@@ -1688,12 +1688,12 @@ class OdxAutoPilotGUI:
         batch = self.combo_batch.get().strip()
         prefix = batch if batch.endswith(("-", "_")) else batch + "-"
         suffix = task_id[len(prefix):] if task_id.startswith(prefix) else ""
-        match = re.fullmatch(r"(\d+)(?:-fix\d+)?", suffix)
+        match = re.fullmatch(r"([A-Za-z_-]*(\d+))(?:-fix\d+)?", suffix)
         if match:
             self.ent_subtask.delete(0, "end")
             self.ent_subtask.insert(0, match.group(1))
             self.ent_start_num.delete(0, "end")
-            self.ent_start_num.insert(0, str(int(match.group(1))))
+            self.ent_start_num.insert(0, str(int(match.group(2))))
         self.ent_full_task.delete(0, "end")
         self.ent_full_task.insert(0, task_id)
         self.update_task_id_preview()
@@ -1752,10 +1752,10 @@ class OdxAutoPilotGUI:
     # HOST CONTROLLER WORKFLOW
     # ==================================================================
     def reset_batch_params_to_default(self):
-        """Reset toàn bộ thông số subtask, start_num, total về mặc định ban đầu (01, 1, 15)"""
+        """Reset toàn bộ thông số subtask, start_num, total về mặc định ban đầu (S01, 1, 15)"""
         if hasattr(self, "ent_subtask"):
             self.ent_subtask.delete(0, "end")
-            self.ent_subtask.insert(0, "01")
+            self.ent_subtask.insert(0, "S01")
         if hasattr(self, "ent_start_num"):
             self.ent_start_num.delete(0, "end")
             self.ent_start_num.insert(0, "1")
@@ -1765,7 +1765,7 @@ class OdxAutoPilotGUI:
         if hasattr(self, "var_autoincrement"):
             self.var_autoincrement.set(True)
 
-        self.sub_task = "01"
+        self.sub_task = "S01"
         self.start_num = 1
         self.total_tasks = 15
         self.fix_counter = 0
@@ -1785,14 +1785,14 @@ class OdxAutoPilotGUI:
             self.save_current_task_config()
             self.update_task_id_preview()
             self.restore_progress_task()
-            self.log(f"Đã chuyển sang Batch: [{sel}] (đặt lại về Task con: 01, Số: 1)", "CONFIG")
+            self.log(f"Đã chuyển sang Batch: [{sel}] (đặt lại về Task con: S01, Số: 1)", "CONFIG")
         else:
             self.update_task_id_preview()
 
     def add_batch_dialog(self):
         if self.operation_busy():
             return
-        name = simpledialog.askstring("Thêm Batch Mới", "Nhập tên Batch mới (Ví dụ: batch3-ASRM hoặc asm-s222-):", parent=self.root)
+        name = simpledialog.askstring("Thêm Batch Mới", "Nhập tên Batch mới (Ví dụ: AMRF-518- hoặc batch3-ASRM):", parent=self.root)
         if name and name.strip():
             name = name.strip()
             if name not in self.batch_list:
@@ -1802,12 +1802,12 @@ class OdxAutoPilotGUI:
             self.current_batch = name
             self.task_id_override = None
 
-            # Reset ngay lập tức toàn bộ thông số về mặc định: Task con 01, Số 1, Tổng 15
+            # Reset ngay lập tức toàn bộ thông số về mặc định: Task con S01, Số 1, Tổng 15
             self.reset_batch_params_to_default()
 
             self.save_current_task_config()
             self.update_task_id_preview()
-            self.log(f"★ Đã thêm Batch mới [{name}] & TỰ ĐỘNG RESET toàn bộ thông số về mặc định: Task con: 01, Số: 1, Tổng: 15!", "CONFIG")
+            self.log(f"★ Đã thêm Batch mới [{name}] & TỰ ĐỘNG RESET toàn bộ thông số về mặc định: Task con: S01, Số: 1, Tổng: 15!", "CONFIG")
 
     def delete_current_batch(self):
         if self.operation_busy():
@@ -1843,9 +1843,9 @@ class OdxAutoPilotGUI:
         if not subtask:
             try:
                 num = int(self.ent_start_num.get().strip()) if hasattr(self, "ent_start_num") else 1
-                subtask = str(num).zfill(2)
+                subtask = f"S{str(num).zfill(2)}"
             except Exception:
-                subtask = "01"
+                subtask = "S01"
 
         if not batch:
             tid = subtask
@@ -1889,6 +1889,37 @@ class OdxAutoPilotGUI:
 
     def _run_debounced_task_preview(self):
         self._debounce_task_after = None
+        self.update_task_id_preview(event=True)
+
+    def _schedule_start_num_sync(self, event=None):
+        if self._debounce_task_after is not None:
+            try:
+                self.root.after_cancel(self._debounce_task_after)
+            except Exception:
+                pass
+        self._debounce_task_after = self.root.after(250, self._run_debounced_start_num_sync)
+
+    def _run_debounced_start_num_sync(self):
+        self._debounce_task_after = None
+        self.on_start_num_changed()
+
+    def on_start_num_changed(self, event=None):
+        if self.operation_busy():
+            return
+        if hasattr(self, "ent_start_num") and hasattr(self, "ent_subtask"):
+            raw_num = self.ent_start_num.get().strip()
+            if raw_num.isdigit() and int(raw_num) > 0:
+                cur_sub = self.ent_subtask.get().strip()
+                m = re.fullmatch(r"([A-Za-z_-]*)(\d+)", cur_sub)
+                if m:
+                    prefix_part, digits_part = m.group(1), m.group(2)
+                    width = max(2, len(digits_part))
+                else:
+                    prefix_part, width = ("S" if not cur_sub else cur_sub), 2
+                new_sub = f"{prefix_part}{str(int(raw_num)).zfill(width)}"
+                if cur_sub != new_sub:
+                    self.ent_subtask.delete(0, "end")
+                    self.ent_subtask.insert(0, new_sub)
         self.update_task_id_preview(event=True)
 
     def _schedule_full_task_edit(self, event=None):
@@ -3527,6 +3558,12 @@ class OdxAutoPilotGUI:
             name = member.get("name") or member.get("player_id")
             state = "Sẵn sàng" if ready else "Chờ"
             label.config(text=f"{name}: {state}", fg=ModernTheme.ACCENT_GREEN if ready else ModernTheme.ACCENT_AMBER)
+        ready_after = getattr(self, "_player_ready_after_round", None)
+        if (self.player_connection_active and ready_after
+                and ready_after[:2] == (generation, self._player_round_token)
+                and getattr(self, "_player_ready_confirmed_round", None) != (generation, self._player_round_token)
+                and not self._player_is_currently_ready_on_tracker()):
+            self.auto_ready_player_next_round()
 
     def current_member_problem(self, member):
         helper = getattr(be, "member_problem", None)
@@ -3694,7 +3731,7 @@ class OdxAutoPilotGUI:
                 if elapsed > target + 10 and not warned_timeout:
                     warned_timeout = True
                     self.log("Chưa nhận xác nhận dừng từ Host; chưa tự đánh dấu hoàn tất hoặc bật Ready.", "WARN")
-            elif not preparing and not ended and time.monotonic() - ready_at > 4 and not self.p_counting_down and not self.is_validating and not self._player_validation_failed:
+            elif not preparing and not ended and time.monotonic() - ready_at > 1.5 and not self.p_counting_down and not self.is_validating and not self._player_validation_failed:
                 data = self.tracker.latest_data if self.tracker else None
                 if data and not data.get("current_session"):
                     mine = next((m for m in data.get("members", []) if str(m.get("player_id")) == pid), None)
@@ -3860,6 +3897,7 @@ class OdxAutoPilotGUI:
                 self._player_validation_token != (generation, task, round_token) or
                 self._player_round_token != round_token):
             return
+        outcome = ""
         if ok:
             outcome, detail = self.player_round_outcome(task)
             if outcome != "all_ok" and not (cancelled and outcome == "cancelled"):
@@ -3874,7 +3912,7 @@ class OdxAutoPilotGUI:
             self.log(f"Thời lượng video Odx đã lưu [{task}]: {duration_seconds:.3f}s.", "RECORD")
         exited = getattr(self, "_player_odx_exit", None)
         if exited:
-            result = f"Trạng thái [{task}]: {'ALL OK' if ok and not cancelled else 'đã hủy' if ok else 'chưa hoàn tất'}."
+            result = f"Trạng thái [{task}]: {'ALL OK' if ok and outcome == 'all_ok' else 'đã hủy' if ok else 'chưa hoàn tất'}."
             if error:
                 result += " " + error
             self.log(result, "PLAYER")
@@ -3884,7 +3922,8 @@ class OdxAutoPilotGUI:
             self._player_failed_audit = None
             self._player_ready_after_round = (generation, round_token, task)
             prefix = "[TEST] " if getattr(self, "_round_test_mode", False) else ""
-            self.lbl_p_status.config(text=f"{prefix}{'ĐÃ HỦY' if cancelled else 'ODX ALL OK'} [{task}] - TỰ ĐỘNG SẴN SÀNG", fg=ModernTheme.ACCENT_GREEN)
+            is_cancelled_label = cancelled and outcome != "all_ok"
+            self.lbl_p_status.config(text=f"{prefix}{'ĐÃ HỦY' if is_cancelled_label else 'ODX ALL OK'} [{task}] - TỰ ĐỘNG SẴN SÀNG", fg=ModernTheme.ACCENT_GREEN)
             self.btn_p_connect.config(state="disabled", text=f"ĐÃ KẾT NỐI [{self.room_code}]")
             self.auto_ready_player_next_round()
         else:
