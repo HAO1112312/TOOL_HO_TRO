@@ -49,21 +49,33 @@ except Exception:
 user32 = ctypes.windll.user32
 
 class ModernTheme:
-    BG_DARK = "#0B0F19"
-    BG_CARD = "#161F30"
-    BG_CARD_LIGHT = "#1E293B"
-    BORDER = "#334155"
-    BORDER_LIGHT = "#475569"
+    BG_DARK = "#070B12"
+    BG_HEADER = "#0C121E"
+    BG_CARD = "#111827"
+    BG_CARD_ALT = "#0D1422"
+    BG_CARD_LIGHT = "#172033"
+    BG_CARD_HOVER = "#212E47"
+    CLOCK_BG = "#060A11"
+    BORDER = "#1F2D42"
+    BORDER_LIGHT = "#2E405C"
     TEXT_MAIN = "#F8FAFC"
-    TEXT_MUTED = "#94A3B8"
+    TEXT_SOFT = "#CBD5E1"
+    TEXT_MUTED = "#7E90AC"
     ACCENT_GREEN = "#10B981"
     ACCENT_GREEN_HOVER = "#059669"
+    ACCENT_GREEN_DIM = "#064E3B"
     ACCENT_BLUE = "#3B82F6"
     ACCENT_BLUE_HOVER = "#2563EB"
+    ACCENT_BLUE_DIM = "#172554"
+    ACCENT_CYAN = "#22D3EE"
+    ACCENT_VIOLET = "#8B5CF6"
     ACCENT_RED = "#EF4444"
     ACCENT_RED_HOVER = "#DC2626"
+    ACCENT_RED_DIM = "#450A0A"
     ACCENT_AMBER = "#F59E0B"
-    CONSOLE_BG = "#030712"
+    ACCENT_AMBER_HOVER = "#D97706"
+    ACCENT_AMBER_DIM = "#451A03"
+    CONSOLE_BG = "#05080F"
 
 class OdxAutoPilotGUI:
     def __init__(self, root, initial_mode=None):
@@ -299,6 +311,7 @@ class OdxAutoPilotGUI:
         if hasattr(self, "var_autoincrement"):
             self.config["auto_increment"] = self.var_autoincrement.get()
         self.save_config()
+        self._refresh_batch_progress_ui()
 
     def load_progress(self):
         try:
@@ -386,132 +399,492 @@ class OdxAutoPilotGUI:
                 self.log(f"Task hiện tại đã hoàn tất. Task đề xuất: [{state.get('suggested_next_task', '')}].", "PROGRESS")
         if self.batch_complete():
             self.lbl_host_status.config(text=self.completion_text(), fg=ModernTheme.ACCENT_GREEN)
+        self._refresh_batch_progress_ui()
+
+    # ==================================================================
+    # UI THEME HELPERS & NATIVE DARK CHROME
+    # ==================================================================
+    def _apply_app_icon(self):
+        """Render a crisp 32x32 Studio recording icon without external image files."""
+        try:
+            size = 32
+            img = tk.PhotoImage(width=size, height=size)
+            cx = cy = (size - 1) / 2.0
+            rows = []
+            for y in range(size):
+                row = []
+                for x in range(size):
+                    dx, dy = x - cx, y - cy
+                    r2 = dx * dx + dy * dy
+                    if r2 <= 20.0:
+                        row.append("#22D3EE")
+                    elif r2 <= 52.0:
+                        row.append("#060A11")
+                    elif r2 <= 105.0:
+                        row.append("#10B981")
+                    elif r2 <= 165.0:
+                        row.append("#0C121E")
+                    elif r2 <= 215.0:
+                        row.append("#1F2D42")
+                    else:
+                        row.append("#070B12")
+                rows.append("{" + " ".join(row) + "}")
+            img.put(" ".join(rows))
+            self._app_icon = img
+            self.root.iconphoto(True, img)
+        except Exception:
+            pass
+
+    def _apply_native_dark_titlebar(self, event=None):
+        """Enable native Windows 10/11 dark title bar & matching caption color."""
+        if sys.platform != "win32":
+            return
+        try:
+            wid = self.root.winfo_id()
+            if not isinstance(wid, int) or wid <= 0:
+                return
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            u32.GetParent.argtypes = [wintypes.HWND]
+            u32.GetParent.restype = wintypes.HWND
+            hwnd = u32.GetParent(wid) or wid
+            dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+            dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+            dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+            dark = ctypes.c_int(1)
+            for attr in (20, 19):
+                dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(dark), ctypes.sizeof(dark))
+            # Windows 11 custom caption (#0C121E), border (#1F2D42), text (#F8FAFC) in BGR COLORREF
+            for attr, bgr in ((35, 0x001E120C), (34, 0x00422D1F), (36, 0x00FCFAF8)):
+                color = ctypes.c_uint32(bgr)
+                dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(color), ctypes.sizeof(color))
+        except Exception:
+            pass
+
+    def _configure_ttk_theme(self):
+        try:
+            style = ttk.Style(self.root)
+            if "clam" in style.theme_names():
+                style.theme_use("clam")
+            style.configure(
+                "Studio.TCombobox",
+                fieldbackground=ModernTheme.BG_CARD_LIGHT,
+                background=ModernTheme.BORDER,
+                foreground=ModernTheme.TEXT_MAIN,
+                arrowcolor=ModernTheme.TEXT_SOFT,
+                bordercolor=ModernTheme.BORDER_LIGHT,
+                lightcolor=ModernTheme.BG_CARD_LIGHT,
+                darkcolor=ModernTheme.BG_CARD_LIGHT,
+                insertcolor=ModernTheme.ACCENT_CYAN,
+                padding=(6, 3),
+            )
+            style.map(
+                "Studio.TCombobox",
+                fieldbackground=[("readonly", ModernTheme.BG_CARD_LIGHT), ("disabled", ModernTheme.BG_CARD_ALT)],
+                foreground=[("readonly", ModernTheme.TEXT_MAIN), ("disabled", ModernTheme.TEXT_MUTED)],
+                background=[("active", ModernTheme.BG_CARD_HOVER), ("pressed", ModernTheme.BORDER_LIGHT)],
+                arrowcolor=[("active", ModernTheme.ACCENT_CYAN), ("disabled", ModernTheme.TEXT_MUTED)],
+                bordercolor=[("focus", ModernTheme.ACCENT_CYAN)],
+            )
+            style.configure(
+                "Studio.Vertical.TScrollbar",
+                troughcolor=ModernTheme.CONSOLE_BG,
+                background=ModernTheme.BORDER,
+                bordercolor=ModernTheme.CONSOLE_BG,
+                arrowcolor=ModernTheme.TEXT_MUTED,
+                lightcolor=ModernTheme.BORDER,
+                darkcolor=ModernTheme.BORDER,
+                gripcount=0,
+                width=10,
+            )
+            style.map(
+                "Studio.Vertical.TScrollbar",
+                background=[("active", ModernTheme.BORDER_LIGHT), ("pressed", ModernTheme.ACCENT_BLUE)],
+            )
+            style.configure(
+                "Batch.Horizontal.TProgressbar",
+                troughcolor=ModernTheme.CLOCK_BG,
+                background=ModernTheme.ACCENT_VIOLET,
+                bordercolor=ModernTheme.BORDER,
+                lightcolor=ModernTheme.ACCENT_VIOLET,
+                darkcolor=ModernTheme.ACCENT_VIOLET,
+                thickness=6,
+            )
+            style.configure(
+                "Round.Horizontal.TProgressbar",
+                troughcolor=ModernTheme.CLOCK_BG,
+                background=ModernTheme.ACCENT_GREEN,
+                bordercolor=ModernTheme.BORDER,
+                lightcolor=ModernTheme.ACCENT_GREEN,
+                darkcolor=ModernTheme.ACCENT_GREEN,
+                thickness=5,
+            )
+            style.configure(
+                "RoundWarn.Horizontal.TProgressbar",
+                troughcolor=ModernTheme.CLOCK_BG,
+                background=ModernTheme.ACCENT_AMBER,
+                bordercolor=ModernTheme.BORDER,
+                lightcolor=ModernTheme.ACCENT_AMBER,
+                darkcolor=ModernTheme.ACCENT_AMBER,
+                thickness=5,
+            )
+            self.root.option_add("*TCombobox*Listbox.background", ModernTheme.BG_CARD)
+            self.root.option_add("*TCombobox*Listbox.foreground", ModernTheme.TEXT_MAIN)
+            self.root.option_add("*TCombobox*Listbox.selectBackground", ModernTheme.ACCENT_BLUE)
+            self.root.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
+            self.root.option_add("*TCombobox*Listbox.font", ("Consolas", 10))
+        except Exception:
+            pass
+
+    def _make_card(self, parent, accent_color=None, bg=None):
+        card_bg = bg or ModernTheme.BG_CARD
+        card = tk.Frame(
+            parent, bg=card_bg,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+            highlightcolor=ModernTheme.BORDER_LIGHT,
+        )
+        if accent_color:
+            strip = tk.Frame(card, bg=accent_color, height=2)
+            strip.pack(fill="x", side="top")
+        return card
+
+    def _style_entry(self, entry, *, bg=None, fg=None, focus_color=None):
+        base_bg = bg or ModernTheme.BG_CARD_LIGHT
+        base_fg = fg or ModernTheme.TEXT_MAIN
+        accent = focus_color or ModernTheme.ACCENT_CYAN
+        entry.configure(
+            bg=base_bg, fg=base_fg, relief="flat",
+            insertbackground=ModernTheme.ACCENT_CYAN,
+            selectbackground=ModernTheme.ACCENT_BLUE,
+            selectforeground="#FFFFFF",
+            disabledbackground=ModernTheme.BG_CARD_ALT,
+            disabledforeground=ModernTheme.TEXT_MUTED,
+            highlightthickness=1,
+            highlightbackground=ModernTheme.BORDER_LIGHT,
+            highlightcolor=accent,
+            bd=3,
+        )
+        return entry
+
+    def _bind_hover(self, btn, hover_bg):
+        def _enter(_event):
+            try:
+                if str(btn.cget("state")) != "disabled":
+                    btn._hover_orig_bg = btn.cget("bg")
+                    btn.configure(bg=hover_bg)
+            except Exception:
+                pass
+        def _leave(_event):
+            try:
+                orig = getattr(btn, "_hover_orig_bg", None)
+                if orig and str(btn.cget("state")) != "disabled":
+                    btn.configure(bg=orig)
+            except Exception:
+                pass
+        btn.bind("<Enter>", _enter, add="+")
+        btn.bind("<Leave>", _leave, add="+")
+
+    def _configure_log_tags(self):
+        if not hasattr(self, "txt_log") or not hasattr(self.txt_log, "tag_configure"):
+            return
+        tags = {
+            "ts": ("#64748B", None),
+            "SUCCESS": ("#34D399", "bold"),
+            "READY": ("#34D399", "bold"),
+            "AUTO": ("#6EE7B7", None),
+            "RECORD": ("#22D3EE", "bold"),
+            "HUD": ("#38BDF8", "bold"),
+            "HOST": ("#60A5FA", "bold"),
+            "PLAYER": ("#60A5FA", "bold"),
+            "MODE": ("#818CF8", "bold"),
+            "TASK": ("#A78BFA", "bold"),
+            "FIX": ("#C084FC", "bold"),
+            "PROGRESS": ("#34D399", "bold"),
+            "NTP": ("#2DD4BF", None),
+            "SYSTEM": ("#94A3B8", None),
+            "CONFIG": ("#93C5FD", None),
+            "CONNECT": ("#38BDF8", None),
+            "GAME": ("#60A5FA", None),
+            "WARN": ("#FBBF24", "bold"),
+            "WAIT": ("#F59E0B", None),
+            "CANCEL": ("#FBBF24", "bold"),
+            "ERROR": ("#F87171", "bold"),
+            "body": ("#E2E8F0", None),
+        }
+        try:
+            for name, (color, weight) in tags.items():
+                if weight == "bold":
+                    self.txt_log.tag_configure(name, foreground=color, font=("Consolas", 9, "bold"))
+                else:
+                    self.txt_log.tag_configure(name, foreground=color)
+        except Exception:
+            pass
+
+    def _insert_colored_log(self, line):
+        match = re.match(r"^(\[\d{2}:\d{2}:\d{2}\])(\[([A-Z0-9_]+)\])(\s*.*)$", line)
+        if match and hasattr(self.txt_log, "tag_configure"):
+            try:
+                ts_part, tag_part, tag_name, body_part = match.groups()
+                self.txt_log.insert("end", ts_part, "ts")
+                self.txt_log.insert("end", tag_part, tag_name if tag_name in {
+                    "SUCCESS", "READY", "AUTO", "RECORD", "HUD", "HOST", "PLAYER", "MODE",
+                    "TASK", "FIX", "PROGRESS", "NTP", "SYSTEM", "CONFIG", "CONNECT",
+                    "GAME", "WARN", "WAIT", "CANCEL", "ERROR"
+                } else "body")
+                body_tag = "ERROR" if tag_name == "ERROR" else ("WARN" if tag_name == "WARN" else "body")
+                self.txt_log.insert("end", body_part + "\n", body_tag)
+                return
+            except Exception:
+                pass
+        self.txt_log.insert("end", line + "\n")
+
+    def _refresh_batch_progress_ui(self):
+        try:
+            completed = len(self.batch_progress().get("completed", []))
+            total = self.configured_task_total() or 15
+            pct = min(100.0, (completed / max(1, total)) * 100.0)
+            lbl = getattr(self, "lbl_batch_progress", None)
+            if lbl is not None:
+                done = completed >= total
+                lbl.config(
+                    text=f"Tiến độ: {completed}/{total}",
+                    fg=ModernTheme.ACCENT_GREEN if done else ModernTheme.TEXT_SOFT,
+                )
+            bar = getattr(self, "progress_batch", None)
+            if bar is not None:
+                bar["value"] = pct
+        except Exception:
+            pass
+
+    def _set_round_progress(self, pct, *, is_player=False, warn=False):
+        bar = getattr(self, "progress_p_round" if is_player else "progress_round", None)
+        if bar is None:
+            return
+        try:
+            bar["value"] = max(0.0, min(100.0, float(pct)))
+            bar.configure(style="RoundWarn.Horizontal.TProgressbar" if warn else "Round.Horizontal.TProgressbar")
+        except Exception:
+            pass
 
     # ==================================================================
     # UI CONSTRUCTION
     # ==================================================================
     def create_widgets(self):
-        # 1. Top Header Bar
-        header = tk.Frame(self.root, bg=ModernTheme.BG_CARD, height=64)
-        header.pack(fill="x", padx=10, pady=(10, 6))
+        self._apply_app_icon()
+        self._configure_ttk_theme()
+        self.root.bind("<Map>", self._apply_native_dark_titlebar, add="+")
+        self.root.after(10, self._apply_native_dark_titlebar)
 
-        h_left = tk.Frame(header, bg=ModernTheme.BG_CARD)
+        # 1. Elevated Studio Header Bar
+        header = tk.Frame(
+            self.root, bg=ModernTheme.BG_HEADER,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+        )
+        header.pack(fill="x", padx=10, pady=(8, 4))
+
+        h_left = tk.Frame(header, bg=ModernTheme.BG_HEADER)
         h_left.pack(side="left", padx=14, pady=8)
 
-        lbl_title = tk.Label(
-            h_left, text="ODX CAPTURE AUTO-PILOT",
-            font=("Segoe UI", 13, "bold"), fg=ModernTheme.TEXT_MAIN, bg=ModernTheme.BG_CARD
-        )
-        lbl_title.pack(anchor="w")
-        lbl_sub = tk.Label(
-            h_left, text=f"Hệ thống Điều khiển & Đồng bộ 4 máy (v{self.app_version})",
-            font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD
-        )
-        lbl_sub.pack(anchor="w")
+        title_row = tk.Frame(h_left, bg=ModernTheme.BG_HEADER)
+        title_row.pack(anchor="w")
+        tk.Label(
+            title_row, text="●", font=("Segoe UI", 11, "bold"),
+            fg=ModernTheme.ACCENT_GREEN, bg=ModernTheme.BG_HEADER,
+        ).pack(side="left", padx=(0, 6))
+        tk.Label(
+            title_row, text="ODX AUTO-PILOT",
+            font=("Segoe UI", 13, "bold"), fg=ModernTheme.TEXT_MAIN, bg=ModernTheme.BG_HEADER,
+        ).pack(side="left")
+        tk.Label(
+            title_row, text=f"STUDIO v{self.app_version}",
+            font=("Consolas", 8, "bold"), fg=ModernTheme.ACCENT_CYAN, bg="#0E2238",
+            padx=7, pady=1, highlightthickness=1, highlightbackground="#1E3A5F",
+        ).pack(side="left", padx=(8, 0))
 
-        # Health Badges (Admin, NTP, Game)
-        h_right = tk.Frame(header, bg=ModernTheme.BG_CARD)
+        tk.Label(
+            h_left, text="Điều khiển quay đa máy · Đồng bộ QPC & Auto-Ready",
+            font=("Segoe UI", 8), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_HEADER,
+        ).pack(anchor="w", pady=(1, 0))
+
+        # Health Telemetry Pills (Admin, NTP, Game, Odx)
+        h_right = tk.Frame(header, bg=ModernTheme.BG_HEADER)
         h_right.pack(side="right", padx=14, pady=8)
 
-        self.badge_admin = tk.Label(h_right, text="Admin: [..]", font=("Segoe UI", 9, "bold"), fg="#CBD5E1", bg="#334155", padx=8, pady=2)
+        pill_opts = dict(
+            font=("Segoe UI", 8, "bold"), fg=ModernTheme.TEXT_SOFT, bg=ModernTheme.BG_CARD_LIGHT,
+            padx=9, pady=3, highlightthickness=1, highlightbackground=ModernTheme.BORDER_LIGHT,
+        )
+        self.badge_admin = tk.Label(h_right, text="Admin: [..]", **pill_opts)
         self.badge_admin.pack(side="left", padx=3)
 
-        self.badge_ntp = tk.Label(h_right, text="NTP: [..]", font=("Segoe UI", 9, "bold"), fg="#CBD5E1", bg="#334155", padx=8, pady=2)
+        self.badge_ntp = tk.Label(h_right, text="NTP: [..]", **pill_opts)
         self.badge_ntp.pack(side="left", padx=3)
 
-        self.badge_game = tk.Label(h_right, text="Game: [..]", font=("Segoe UI", 9, "bold"), fg="#CBD5E1", bg="#334155", padx=8, pady=2)
+        self.badge_game = tk.Label(h_right, text="Game: [..]", **pill_opts)
         self.badge_game.pack(side="left", padx=3)
 
-        self.badge_odx = tk.Label(h_right, text="Odx: [..]", font=("Segoe UI", 9, "bold"), fg="#CBD5E1", bg="#334155", padx=8, pady=2)
+        self.badge_odx = tk.Label(h_right, text="Odx: [..]", **pill_opts)
         self.badge_odx.pack(side="left", padx=3)
 
-        # 2. Mode Selector Bar (Host / Player / Audit)
+        # 2. Segmented Mode Bar + Hotkey Chips
         nav_bar = tk.Frame(self.root, bg=ModernTheme.BG_DARK)
-        nav_bar.pack(fill="x", padx=10, pady=2)
+        nav_bar.pack(fill="x", padx=10, pady=(2, 4))
+
+        seg_box = tk.Frame(
+            nav_bar, bg=ModernTheme.BG_HEADER,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER, padx=3, pady=3,
+        )
+        seg_box.pack(side="left")
 
         self.btn_nav_host = tk.Button(
-            nav_bar, text="👑 CHẾ ĐỘ MÁY CHỦ (HOST)", font=("Segoe UI", 10, "bold"),
-            relief="flat", cursor="hand2", padx=16, pady=6,
-            command=lambda: self.switch_mode("HOST")
+            seg_box, text="👑 MÁY CHỦ (HOST)", font=("Segoe UI", 9, "bold"),
+            relief="flat", cursor="hand2", padx=16, pady=5, bd=0,
+            activebackground=ModernTheme.ACCENT_GREEN_HOVER, activeforeground="#FFFFFF",
+            command=lambda: self.switch_mode("HOST"),
         )
-        self.btn_nav_host.pack(side="left", padx=(0, 6))
+        self.btn_nav_host.pack(side="left", padx=(0, 3))
 
         self.btn_nav_player = tk.Button(
-            nav_bar, text="🎮 CHẾ ĐỘ MÁY CON (PLAYER)", font=("Segoe UI", 10, "bold"),
-            relief="flat", cursor="hand2", padx=16, pady=6,
-            command=lambda: self.switch_mode("PLAYER")
+            seg_box, text="🎮 MÁY CON (PLAYER)", font=("Segoe UI", 9, "bold"),
+            relief="flat", cursor="hand2", padx=16, pady=5, bd=0,
+            activebackground=ModernTheme.ACCENT_GREEN_HOVER, activeforeground="#FFFFFF",
+            command=lambda: self.switch_mode("PLAYER"),
         )
-        self.btn_nav_player.pack(side="left", padx=6)
+        self.btn_nav_player.pack(side="left")
 
         # Keep btn_nav_audit off the main bar; automatic check-pass is disabled.
         self.btn_nav_audit = tk.Button(
-            nav_bar, text="🔍 KIỂM ĐỊNH CAPTURE", font=("Segoe UI", 10, "bold"),
-            relief="flat", cursor="hand2", padx=16, pady=6,
-            command=lambda: self.switch_mode("AUDIT")
+            nav_bar, text="🔍 KIỂM ĐỊNH CAPTURE", font=("Segoe UI", 9, "bold"),
+            relief="flat", cursor="hand2", padx=14, pady=5,
+            command=lambda: self.switch_mode("AUDIT"),
         )
 
-        # 3. Bottom Quick Action Bar (Packed to BOTTOM first to guarantee 100% visibility)
-        bottom_bar = tk.Frame(self.root, bg=ModernTheme.BG_DARK)
+        hotkey_bar = tk.Frame(nav_bar, bg=ModernTheme.BG_DARK)
+        hotkey_bar.pack(side="right", pady=2)
+        for key_txt, desc_txt in (("F10", "Quay / Dừng"), ("F11", "-fix"), ("F9", "Task gốc")):
+            tk.Label(
+                hotkey_bar, text=key_txt, font=("Consolas", 8, "bold"),
+                fg=ModernTheme.ACCENT_CYAN, bg=ModernTheme.BG_CARD_LIGHT,
+                padx=5, pady=1, highlightthickness=1, highlightbackground=ModernTheme.BORDER_LIGHT,
+            ).pack(side="left", padx=(6, 3))
+            tk.Label(
+                hotkey_bar, text=desc_txt, font=("Segoe UI", 8),
+                fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_DARK,
+            ).pack(side="left")
+
+        # 3. Bottom Studio Utility Bar (Packed to BOTTOM first to guarantee 100% visibility)
+        bottom_bar = tk.Frame(
+            self.root, bg=ModernTheme.BG_HEADER,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+        )
         bottom_bar.pack(side="bottom", fill="x", padx=10, pady=(2, 8))
 
+        b_inner = tk.Frame(bottom_bar, bg=ModernTheme.BG_HEADER)
+        b_inner.pack(fill="x", padx=8, pady=5)
+
         btn_clean = tk.Button(
-            bottom_bar, text="↻ Làm mới kết nối", font=("Segoe UI", 9, "bold"),
-            bg="#334155", fg="#F8FAFC", relief="flat", cursor="hand2", padx=10, pady=4,
-            command=self.run_clean_all
+            b_inner, text="↻ Làm mới kết nối", font=("Segoe UI", 9, "bold"),
+            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN,
+            activebackground=ModernTheme.BG_CARD_HOVER, activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=11, pady=4,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER_LIGHT,
+            command=self.run_clean_all,
         )
-        btn_clean.pack(side="left", padx=4)
+        btn_clean.pack(side="left", padx=(0, 5))
+        self._bind_hover(btn_clean, ModernTheme.BG_CARD_HOVER)
 
         btn_sync = tk.Button(
-            bottom_bar, text="🔄 Đồng bộ NTP", font=("Segoe UI", 9),
-            bg="#1E293B", fg="#CBD5E1", relief="flat", cursor="hand2", padx=8, pady=4,
-            command=self.run_sync_ntp
+            b_inner, text="🔄 Đồng bộ NTP", font=("Segoe UI", 9),
+            bg=ModernTheme.BG_CARD, fg=ModernTheme.TEXT_SOFT,
+            activebackground=ModernTheme.BG_CARD_HOVER, activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=9, pady=4,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+            command=self.run_sync_ntp,
         )
-        btn_sync.pack(side="left", padx=4)
+        btn_sync.pack(side="left", padx=3)
+        self._bind_hover(btn_sync, ModernTheme.BG_CARD_HOVER)
 
         btn_open_captures = tk.Button(
-            bottom_bar, text="📁 Mở Captures", font=("Segoe UI", 9),
-            bg="#1E293B", fg="#CBD5E1", relief="flat", cursor="hand2", padx=6, pady=4,
-            command=self.open_captures_folder
+            b_inner, text="📁 Mở Captures", font=("Segoe UI", 9),
+            bg=ModernTheme.BG_CARD, fg=ModernTheme.TEXT_SOFT,
+            activebackground=ModernTheme.BG_CARD_HOVER, activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=9, pady=4,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+            command=self.open_captures_folder,
         )
         btn_open_captures.pack(side="left", padx=3)
+        self._bind_hover(btn_open_captures, ModernTheme.BG_CARD_HOVER)
 
         btn_export_logs = tk.Button(
-            bottom_bar, text="📦 Xuất Log Debug", font=("Segoe UI", 9),
-            bg="#1E293B", fg="#38BDF8", relief="flat", cursor="hand2", padx=6, pady=4,
-            command=self.run_export_logs
+            b_inner, text="📦 Xuất Log Debug", font=("Segoe UI", 9),
+            bg=ModernTheme.BG_CARD, fg="#38BDF8",
+            activebackground=ModernTheme.BG_CARD_HOVER, activeforeground="#7DD3FC",
+            relief="flat", cursor="hand2", padx=9, pady=4,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+            command=self.run_export_logs,
         )
         btn_export_logs.pack(side="left", padx=3)
+        self._bind_hover(btn_export_logs, ModernTheme.BG_CARD_HOVER)
 
         btn_update = tk.Button(
-            bottom_bar, text="🚀 Cập Nhật Online", font=("Segoe UI", 9, "bold"),
-            bg="#064E3B", fg="#6EE7B7", relief="flat", cursor="hand2", padx=8, pady=4,
-            command=lambda: self.run_check_update(silent_if_no_update=False)
+            b_inner, text="🚀 Cập Nhật Online", font=("Segoe UI", 9, "bold"),
+            bg=ModernTheme.ACCENT_GREEN_DIM, fg="#6EE7B7",
+            activebackground="#065F46", activeforeground="#A7F3D0",
+            relief="flat", cursor="hand2", padx=12, pady=4,
+            highlightthickness=1, highlightbackground="#047857",
+            command=lambda: self.run_check_update(silent_if_no_update=False),
         )
-        btn_update.pack(side="right", padx=4)
+        btn_update.pack(side="right", padx=2)
+        self._bind_hover(btn_update, "#065F46")
 
-        # 4. Console Log Widget (Bottom Card, absorbs vertical expansion)
-        log_card = tk.Frame(self.root, bg=ModernTheme.BG_CARD)
+        # 4. Syntax-Highlighted Real-Time Console Card
+        log_card = self._make_card(self.root, accent_color=ModernTheme.ACCENT_CYAN)
         log_card.pack(side="bottom", fill="both", expand=True, padx=10, pady=4)
 
         log_header = tk.Frame(log_card, bg=ModernTheme.BG_CARD)
-        log_header.pack(fill="x", padx=10, pady=(6, 2))
-        tk.Label(log_header, text="NHẬT KÝ HOẠT ĐỘNG REAL-TIME", font=("Segoe UI", 9, "bold"), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left")
-        
+        log_header.pack(fill="x", padx=10, pady=(5, 3))
+        tk.Label(
+            log_header, text="●", font=("Segoe UI", 8, "bold"),
+            fg=ModernTheme.ACCENT_CYAN, bg=ModernTheme.BG_CARD,
+        ).pack(side="left", padx=(0, 5))
+        tk.Label(
+            log_header, text="NHẬT KÝ HOẠT ĐỘNG REAL-TIME",
+            font=("Segoe UI", 8, "bold"), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD,
+        ).pack(side="left")
+
         btn_clr_log = tk.Button(
-            log_header, text="Xóa Log", font=("Segoe UI", 8), bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MUTED,
-            relief="flat", cursor="hand2", padx=6, pady=1, command=self.clear_log
+            log_header, text="Xóa Log", font=("Segoe UI", 8),
+            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MUTED,
+            activebackground=ModernTheme.BG_CARD_HOVER, activeforeground=ModernTheme.TEXT_MAIN,
+            relief="flat", cursor="hand2", padx=8, pady=1,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+            command=self.clear_log,
         )
         btn_clr_log.pack(side="right")
+        self._bind_hover(btn_clr_log, ModernTheme.BG_CARD_HOVER)
+
+        log_body = tk.Frame(
+            log_card, bg=ModernTheme.CONSOLE_BG,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+        )
+        log_body.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+        log_scroll = ttk.Scrollbar(log_body, orient="vertical", style="Studio.Vertical.TScrollbar")
+        log_scroll.pack(side="right", fill="y")
 
         self.txt_log = tk.Text(
-            log_card, bg=ModernTheme.CONSOLE_BG, fg="#E2E8F0", font=("Consolas", 9),
-            relief="flat", height=7, wrap="word", padx=8, pady=6
+            log_body, bg=ModernTheme.CONSOLE_BG, fg="#E2E8F0", font=("Consolas", 9),
+            relief="flat", height=6, wrap="word", padx=10, pady=6,
+            insertbackground=ModernTheme.ACCENT_CYAN,
+            selectbackground=ModernTheme.ACCENT_BLUE, selectforeground="#FFFFFF",
+            yscrollcommand=log_scroll.set,
         )
-        self.txt_log.pack(fill="both", expand=True, padx=8, pady=(0, 6))
+        self.txt_log.pack(side="left", fill="both", expand=True)
+        log_scroll.config(command=self.txt_log.yview)
+        self._configure_log_tags()
 
         # 5. Main Content Container (Contains active tab, fixed natural height)
         self.container = tk.Frame(self.root, bg=ModernTheme.BG_DARK)
-        self.container.pack(side="top", fill="x", padx=10, pady=4)
+        self.container.pack(side="top", fill="x", padx=10, pady=2)
 
         # Construct Tabs
         self.tab_host = tk.Frame(self.container, bg=ModernTheme.BG_DARK)
@@ -533,71 +906,90 @@ class OdxAutoPilotGUI:
     # TAB: HOST CONTROLS
     # ------------------------------------------------------------------
     def build_host_tab(self):
-        # 1. Room Status Card
-        card_room = tk.Frame(self.tab_host, bg=ModernTheme.BG_CARD)
-        card_room.pack(fill="x", pady=4)
+        # 1. Room & Squad Card (Blue accent)
+        card_room = self._make_card(self.tab_host, accent_color=ModernTheme.ACCENT_BLUE)
+        card_room.pack(fill="x", pady=(2, 4))
 
         r_top = tk.Frame(card_room, bg=ModernTheme.BG_CARD)
-        r_top.pack(fill="x", padx=12, pady=8)
+        r_top.pack(fill="x", padx=12, pady=(7, 6))
 
-        tk.Label(r_top, text="MÃ PHÒNG (ROOM):", font=("Segoe UI", 10, "bold"), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left")
-        
+        tk.Label(
+            r_top, text="MÃ PHÒNG", font=("Segoe UI", 8, "bold"),
+            fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD,
+        ).pack(side="left", padx=(0, 6))
+
         self.ent_host_room = tk.Entry(
-            r_top, font=("Consolas", 13, "bold"), width=8,
-            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.ACCENT_GREEN,
-            relief="flat", justify="center"
+            r_top, font=("Consolas", 13, "bold"), width=8, justify="center",
         )
+        self._style_entry(self.ent_host_room, bg=ModernTheme.CLOCK_BG, fg=ModernTheme.ACCENT_GREEN)
         self.ent_host_room.insert(0, self.room_code if self.room_code else "")
-        self.ent_host_room.pack(side="left", padx=6)
+        self.ent_host_room.pack(side="left", padx=(0, 6))
         self.ent_host_room.bind("<Return>", lambda e: self.host_apply_room_code())
         self.setup_entry_clipboard(self.ent_host_room, is_room_code=True)
 
         btn_apply_room = tk.Button(
-            r_top, text="Áp dụng", font=("Segoe UI", 9, "bold"),
-            bg="#065F46", fg="#A7F3D0", activebackground="#047857",
-            relief="flat", cursor="hand2", padx=8, pady=2, command=self.host_apply_room_code
+            r_top, text="Áp dụng", font=("Segoe UI", 8, "bold"),
+            bg=ModernTheme.ACCENT_GREEN_DIM, fg="#A7F3D0",
+            activebackground="#065F46", activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=10, pady=4,
+            highlightthickness=1, highlightbackground="#047857",
+            command=self.host_apply_room_code,
         )
         btn_apply_room.pack(side="left", padx=2)
+        self._bind_hover(btn_apply_room, "#065F46")
 
         btn_copy_room = tk.Button(
-            r_top, text="📋 Copy Mã", font=("Segoe UI", 9),
-            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN,
-            relief="flat", cursor="hand2", padx=8, pady=2, command=self.copy_room_code
+            r_top, text="📋 Copy Mã", font=("Segoe UI", 8, "bold"),
+            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_SOFT,
+            activebackground=ModernTheme.BG_CARD_HOVER, activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=9, pady=4,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER_LIGHT,
+            command=self.copy_room_code,
         )
         btn_copy_room.pack(side="left", padx=4)
+        self._bind_hover(btn_copy_room, ModernTheme.BG_CARD_HOVER)
 
         self.btn_open_odx = tk.Button(
             r_top, text="🖥 Mở Odx Capture (Tạo Room)", font=("Segoe UI", 9, "bold"),
-            bg=ModernTheme.ACCENT_BLUE, fg="#FFFFFF", activebackground=ModernTheme.ACCENT_BLUE_HOVER,
-            relief="flat", cursor="hand2", padx=10, pady=3, command=self.host_open_odx
+            bg=ModernTheme.ACCENT_BLUE, fg="#FFFFFF",
+            activebackground=ModernTheme.ACCENT_BLUE_HOVER, activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=14, pady=4,
+            command=self.host_open_odx,
         )
         self.btn_open_odx.pack(side="right")
+        self._bind_hover(self.btn_open_odx, ModernTheme.ACCENT_BLUE_HOVER)
 
-        # Roster Slot Preview (4 Slots)
-        self.roster_frame = tk.Frame(card_room, bg=ModernTheme.BG_CARD_LIGHT)
-        self.roster_frame.pack(fill="x", padx=12, pady=(0, 10))
+        # Roster Slot Tiles (4 Individual Bordered Cards)
+        self.roster_frame = tk.Frame(card_room, bg=ModernTheme.BG_CARD)
+        self.roster_frame.pack(fill="x", padx=10, pady=(0, 8))
 
         self.slot_labels = []
         for i in range(4):
             lbl = tk.Label(
                 self.roster_frame, text=f"Slot {i+1}: Đang chờ...",
-                font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD_LIGHT, padx=8, pady=4
+                font=("Segoe UI", 9, "bold"), fg=ModernTheme.TEXT_MUTED,
+                bg=ModernTheme.BG_CARD_ALT, padx=8, pady=5,
+                highlightthickness=1, highlightbackground=ModernTheme.BORDER,
             )
-            lbl.pack(side="left", expand=True, fill="x", padx=2, pady=2)
+            lbl.pack(side="left", expand=True, fill="x", padx=3)
             self.slot_labels.append(lbl)
 
-        # 2. Task & Batch Configuration Card
-        card_task = tk.Frame(self.tab_host, bg=ModernTheme.BG_CARD)
+        # 2. Batch & Task Engine Card (Violet accent)
+        card_task = self._make_card(self.tab_host, accent_color=ModernTheme.ACCENT_VIOLET)
         card_task.pack(fill="x", pady=4)
 
-        # Row 1: Batch management
+        # Row 1: Batch selector + live progress bar
         t_row1 = tk.Frame(card_task, bg=ModernTheme.BG_CARD)
-        t_row1.pack(fill="x", padx=12, pady=(8, 4))
+        t_row1.pack(fill="x", padx=12, pady=(7, 4))
 
-        tk.Label(t_row1, text="Tên Batch:", font=("Segoe UI", 9, "bold"), fg=ModernTheme.TEXT_MAIN, bg=ModernTheme.BG_CARD).pack(side="left")
+        tk.Label(
+            t_row1, text="Tên Batch:", font=("Segoe UI", 9, "bold"),
+            fg=ModernTheme.TEXT_SOFT, bg=ModernTheme.BG_CARD,
+        ).pack(side="left")
 
         self.combo_batch = ttk.Combobox(
-            t_row1, values=self.batch_list, font=("Consolas", 10), width=18, state="normal"
+            t_row1, values=self.batch_list, font=("Consolas", 10), width=17,
+            state="normal", style="Studio.TCombobox",
         )
         if self.current_batch in self.batch_list:
             self.combo_batch.set(self.current_batch)
@@ -609,160 +1001,225 @@ class OdxAutoPilotGUI:
         self.combo_batch.bind("<FocusOut>", self.update_task_id_preview)
 
         btn_add_b = tk.Button(
-            t_row1, text="➕ Thêm Batch", font=("Segoe UI", 8, "bold"),
-            bg="#065F46", fg="#A7F3D0", activebackground="#047857",
-            relief="flat", cursor="hand2", padx=8, pady=2, command=self.add_batch_dialog
+            t_row1, text="＋ Thêm", font=("Segoe UI", 8, "bold"),
+            bg=ModernTheme.ACCENT_GREEN_DIM, fg="#A7F3D0",
+            activebackground="#065F46", activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=8, pady=3,
+            highlightthickness=1, highlightbackground="#047857",
+            command=self.add_batch_dialog,
         )
-        btn_add_b.pack(side="left", padx=3)
+        btn_add_b.pack(side="left", padx=2)
+        self._bind_hover(btn_add_b, "#065F46")
 
         btn_del_b = tk.Button(
-            t_row1, text="✖ Xóa Batch", font=("Segoe UI", 8),
-            bg="#334155", fg="#CBD5E1", activebackground="#475569",
-            relief="flat", cursor="hand2", padx=8, pady=2, command=self.delete_current_batch
+            t_row1, text="✕ Xóa", font=("Segoe UI", 8),
+            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MUTED,
+            activebackground=ModernTheme.BG_CARD_HOVER, activeforeground=ModernTheme.TEXT_MAIN,
+            relief="flat", cursor="hand2", padx=8, pady=3,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+            command=self.delete_current_batch,
         )
         btn_del_b.pack(side="left", padx=3)
+        self._bind_hover(btn_del_b, ModernTheme.BG_CARD_HOVER)
+
+        # Compact Batch Progress Meter
+        self.lbl_batch_progress = tk.Label(
+            t_row1, text="Tiến độ: 0/15", font=("Consolas", 9, "bold"),
+            fg=ModernTheme.TEXT_SOFT, bg=ModernTheme.BG_CARD,
+        )
+        self.lbl_batch_progress.pack(side="left", padx=(12, 6))
+        self.progress_batch = ttk.Progressbar(
+            t_row1, orient="horizontal", length=88, mode="determinate",
+            maximum=100, style="Batch.Horizontal.TProgressbar",
+        )
+        self.progress_batch.pack(side="left", padx=(0, 6))
 
         self.var_autoincrement = tk.BooleanVar(value=self.config.get("auto_increment", True))
         chk_auto = tk.Checkbutton(
             t_row1, text="Tự động tăng số", variable=self.var_autoincrement,
-            font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD,
-            selectcolor=ModernTheme.BG_CARD, activebackground=ModernTheme.BG_CARD,
-            command=self.save_current_task_config
+            font=("Segoe UI", 9), fg=ModernTheme.TEXT_SOFT, bg=ModernTheme.BG_CARD,
+            selectcolor=ModernTheme.CLOCK_BG, activebackground=ModernTheme.BG_CARD,
+            activeforeground=ModernTheme.TEXT_MAIN, cursor="hand2",
+            command=self.save_current_task_config,
         )
-        chk_auto.pack(side="right", padx=6)
+        chk_auto.pack(side="right", padx=2)
 
-        # Row 2: Sub-task & Indexing
+        # Row 2: Sub-task, index, full task ID & quick actions
         t_row2 = tk.Frame(card_task, bg=ModernTheme.BG_CARD)
-        t_row2.pack(fill="x", padx=12, pady=(4, 8))
+        t_row2.pack(fill="x", padx=12, pady=(3, 5))
 
         tk.Label(t_row2, text="Task con:", font=("Segoe UI", 9, "bold"), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left")
-        self.ent_subtask = tk.Entry(t_row2, font=("Consolas", 10), width=9, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
+        self.ent_subtask = tk.Entry(t_row2, font=("Consolas", 10), width=7)
+        self._style_entry(self.ent_subtask)
         self.ent_subtask.insert(0, str(self.config.get("sub_task", "S01")))
         self.ent_subtask.pack(side="left", padx=4)
         self.ent_subtask.bind("<KeyRelease>", self._schedule_task_preview)
         self.ent_subtask.bind("<FocusOut>", self.update_task_id_preview)
         self.setup_entry_clipboard(self.ent_subtask)
 
-        tk.Label(t_row2, text="Số:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(6, 2))
-        self.ent_start_num = tk.Entry(t_row2, font=("Consolas", 10), width=4, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
+        tk.Label(t_row2, text="Số:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(5, 2))
+        self.ent_start_num = tk.Entry(t_row2, font=("Consolas", 10), width=4, justify="center")
+        self._style_entry(self.ent_start_num)
         self.ent_start_num.insert(0, str(self.config.get("start_num", 1)))
-        self.ent_start_num.pack(side="left", padx=3)
+        self.ent_start_num.pack(side="left", padx=2)
         self.ent_start_num.bind("<KeyRelease>", self._schedule_start_num_sync)
         self.ent_start_num.bind("<FocusOut>", self.on_start_num_changed)
 
-        tk.Label(t_row2, text="Tổng:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(6, 2))
-        self.ent_total = tk.Entry(t_row2, font=("Consolas", 10), width=4, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
+        tk.Label(t_row2, text="Tổng:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(5, 2))
+        self.ent_total = tk.Entry(t_row2, font=("Consolas", 10), width=4, justify="center")
+        self._style_entry(self.ent_total)
         self.ent_total.insert(0, str(self.config.get("total_tasks", 15)))
-        self.ent_total.pack(side="left", padx=3)
+        self.ent_total.pack(side="left", padx=2)
         self.ent_total.bind("<FocusOut>", self.save_current_task_config)
 
-        tk.Label(t_row2, text="Mã Task đầy đủ:", font=("Segoe UI", 9, "bold"), fg=ModernTheme.ACCENT_GREEN, bg=ModernTheme.BG_CARD).pack(side="left", padx=(8, 2))
-        self.ent_full_task = tk.Entry(t_row2, font=("Consolas", 10, "bold"), width=15, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.ACCENT_GREEN, relief="flat")
+        tk.Label(t_row2, text="Mã Task:", font=("Segoe UI", 9, "bold"), fg=ModernTheme.ACCENT_GREEN, bg=ModernTheme.BG_CARD).pack(side="left", padx=(7, 2))
+        self.ent_full_task = tk.Entry(t_row2, font=("Consolas", 10, "bold"), width=14)
+        self._style_entry(self.ent_full_task, bg=ModernTheme.CLOCK_BG, fg=ModernTheme.ACCENT_GREEN, focus_color=ModernTheme.ACCENT_GREEN)
         self.ent_full_task.pack(side="left", fill="x", expand=True, padx=3)
         self.ent_full_task.bind("<KeyRelease>", self._schedule_full_task_edit)
         self.ent_full_task.bind("<FocusOut>", self.on_full_task_manual_edit)
         self.setup_entry_clipboard(self.ent_full_task)
 
         self.btn_inject_task = tk.Button(
-            t_row2, text="⚡ Điền vào Odx", font=("Segoe UI", 8, "bold"),
-            bg="#2563EB", fg="#FFFFFF", activebackground="#1D4ED8",
-            relief="flat", cursor="hand2", padx=6, pady=1, state="disabled", command=self.btn_inject_task_id
+            t_row2, text="⚡ Điền Odx", font=("Segoe UI", 8, "bold"),
+            bg=ModernTheme.ACCENT_BLUE_HOVER, fg="#FFFFFF",
+            activebackground="#1D4ED8", activeforeground="#FFFFFF",
+            disabledforeground="#94A3B8",
+            relief="flat", cursor="hand2", padx=8, pady=3, state="disabled",
+            command=self.btn_inject_task_id,
         )
-        self.btn_inject_task.pack(side="left", padx=3)
+        self.btn_inject_task.pack(side="left", padx=2)
+        self._bind_hover(self.btn_inject_task, ModernTheme.ACCENT_BLUE)
 
         self.btn_auto_fix = tk.Button(
             t_row2, text="+ Sửa lỗi (-fix)", font=("Segoe UI", 8, "bold"),
-            bg="#D97706", fg="#FFFFFF", activebackground="#B45309",
-            relief="flat", cursor="hand2", padx=6, pady=1, state="disabled", command=self.btn_auto_add_fix
+            bg=ModernTheme.ACCENT_AMBER_HOVER, fg="#FFFFFF",
+            activebackground="#B45309", activeforeground="#FFFFFF",
+            disabledforeground="#94A3B8",
+            relief="flat", cursor="hand2", padx=8, pady=3, state="disabled",
+            command=self.btn_auto_add_fix,
         )
-        self.btn_auto_fix.pack(side="left", padx=3)
+        self.btn_auto_fix.pack(side="left", padx=2)
+        self._bind_hover(self.btn_auto_fix, ModernTheme.ACCENT_AMBER)
 
-        self.lbl_task_display = tk.Label(card_task, text="", font=("Consolas", 9, "bold"),
-                                          fg=ModernTheme.ACCENT_GREEN, bg=ModernTheme.BG_CARD,
-                                          anchor="w", justify="left", wraplength=700)
+        self.lbl_task_display = tk.Label(
+            card_task, text="", font=("Consolas", 9, "bold"),
+            fg=ModernTheme.ACCENT_GREEN, bg=ModernTheme.BG_CARD,
+            anchor="w", justify="left", wraplength=700,
+        )
         self.lbl_task_display.pack(fill="x", padx=12, pady=(0, 6))
         self.wrap_label_to_width(self.lbl_task_display)
 
-        # Initial preview
+        # Initial preview & progress sync
         self.update_task_id_preview()
+        self._refresh_batch_progress_ui()
 
-        # 3. Action Buttons & Big Status Display
-        card_action = tk.Frame(self.tab_host, bg=ModernTheme.BG_CARD)
+        # 3. Broadcast Control Deck Card (Emerald accent)
+        card_action = self._make_card(self.tab_host, accent_color=ModernTheme.ACCENT_GREEN)
         card_action.pack(fill="x", pady=4)
 
         act_top = tk.Frame(card_action, bg=ModernTheme.BG_CARD)
-        act_top.pack(fill="x", padx=12, pady=8)
+        act_top.pack(fill="x", padx=12, pady=(8, 5))
         act_top.columnconfigure(0, weight=1)
 
         self.lbl_host_status = tk.Label(
             act_top, text="⚠️ BƯỚC 1: HÃY BẤM NÚT [MỞ ODX CAPTURE (TẠO ROOM)] TRƯỚC TIÊN!",
             font=("Segoe UI", 11, "bold"), fg=ModernTheme.ACCENT_AMBER, bg=ModernTheme.BG_CARD,
-            anchor="w", justify="left", width=1, wraplength=650
+            anchor="w", justify="left", width=1, wraplength=650,
         )
         self.lbl_host_status.grid(row=0, column=0, sticky="ew")
         self.wrap_label_to_width(self.lbl_host_status)
 
         self.lbl_timer = tk.Label(
             act_top, text="00:00 / 04:00 (±5s)",
-            font=("Consolas", 12, "bold"), fg=ModernTheme.TEXT_MAIN, bg=ModernTheme.BG_CARD
+            font=("Consolas", 12, "bold"), fg=ModernTheme.ACCENT_CYAN,
+            bg=ModernTheme.CLOCK_BG, padx=12, pady=5,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER_LIGHT,
         )
         self.lbl_timer.grid(row=0, column=1, sticky="ne", padx=(12, 0))
 
+        # Live Round Progress Track
+        self.progress_round = ttk.Progressbar(
+            card_action, orient="horizontal", mode="determinate",
+            maximum=100, style="Round.Horizontal.TProgressbar",
+        )
+        self.progress_round.pack(fill="x", padx=12, pady=(0, 8))
+
+        # Dual Hero CTA Buttons (keep strictly [btn_host_start, btn_host_emergency] in act_btns)
         act_btns = tk.Frame(card_action, bg=ModernTheme.BG_CARD)
-        act_btns.pack(fill="x", padx=12, pady=(0, 10))
+        act_btns.pack(fill="x", padx=10, pady=(0, 8))
 
         self.btn_host_start = tk.Button(
-            act_btns, text="▶ BẮT ĐẦU QUAY (F10)", font=("Segoe UI", 10, "bold"),
-            bg=ModernTheme.ACCENT_GREEN, fg="#FFFFFF", activebackground=ModernTheme.ACCENT_GREEN_HOVER,
-            relief="flat", cursor="hand2", padx=8, pady=8, state="disabled", command=lambda: self.handle_host_hotkey(0x79)
+            act_btns, text="▶  BẮT ĐẦU QUAY (F10)", font=("Segoe UI", 10, "bold"),
+            bg=ModernTheme.ACCENT_GREEN_HOVER, fg="#FFFFFF",
+            activebackground=ModernTheme.ACCENT_GREEN, activeforeground="#FFFFFF",
+            disabledforeground="#94A3B8",
+            relief="flat", cursor="hand2", padx=10, pady=9, state="disabled",
+            command=lambda: self.handle_host_hotkey(0x79),
         )
         self.btn_host_start.pack(side="left", expand=True, fill="x", padx=3)
+        self._bind_hover(self.btn_host_start, ModernTheme.ACCENT_GREEN)
 
         self.btn_host_emergency = tk.Button(
-            act_btns, text="⚠ DỪNG KHẨN CẤP (F10)", font=("Segoe UI", 10, "bold"),
-            bg=ModernTheme.ACCENT_RED, fg="#FFFFFF", activebackground=ModernTheme.ACCENT_RED_HOVER,
-            relief="flat", cursor="hand2", padx=8, pady=8, state="disabled", command=self.host_trigger_emergency_stop
+            act_btns, text="■  DỪNG KHẨN CẤP (F10)", font=("Segoe UI", 10, "bold"),
+            bg=ModernTheme.ACCENT_RED_HOVER, fg="#FFFFFF",
+            activebackground=ModernTheme.ACCENT_RED, activeforeground="#FFFFFF",
+            disabledforeground="#94A3B8",
+            relief="flat", cursor="hand2", padx=10, pady=9, state="disabled",
+            command=self.host_trigger_emergency_stop,
         )
         self.btn_host_emergency.pack(side="left", expand=True, fill="x", padx=3)
+        self._bind_hover(self.btn_host_emergency, ModernTheme.ACCENT_RED)
 
-        params = tk.Frame(card_action, bg=ModernTheme.BG_CARD)
-        params.pack(fill="x", padx=15, pady=(0, 6))
+        # Recessed Configuration Sub-Panel
+        cfg_box = tk.Frame(
+            card_action, bg=ModernTheme.BG_CARD_ALT,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER,
+        )
+        cfg_box.pack(fill="x", padx=12, pady=(0, 6))
+
+        params = tk.Frame(cfg_box, bg=ModernTheme.BG_CARD_ALT)
+        params.pack(fill="x", padx=10, pady=(6, 4))
         for name, label, key, default in (
             ("ent_round_seconds", "Thời lượng (s)", "round_duration_seconds", 240),
             ("ent_random_spread", "Random ± (s)", "random_offset_seconds", 5),
             ("ent_cooldown_seconds", "Nghỉ (s)", "cooldown_between_rounds_seconds", 12),
             ("ent_target_players", "Số máy ≥", "target_players", 4),
         ):
-            tk.Label(params, text=label, bg=ModernTheme.BG_CARD, fg=ModernTheme.TEXT_MUTED,
+            tk.Label(params, text=label, bg=ModernTheme.BG_CARD_ALT, fg=ModernTheme.TEXT_MUTED,
                      font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
-            entry = tk.Entry(params, width=5, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
+            entry = tk.Entry(params, width=5, font=("Consolas", 9), justify="center")
+            self._style_entry(entry)
             entry.insert(0, str(self.config.get(key, default)))
             entry.pack(side="left", padx=(0, 10))
             entry.bind("<FocusOut>", lambda event: self.save_shared_controls())
             setattr(self, name, entry)
-        game_row = tk.Frame(card_action, bg=ModernTheme.BG_CARD)
-        game_row.pack(fill="x", padx=15, pady=(0, 4))
-        tk.Label(game_row, text="Game:", bg=ModernTheme.BG_CARD, fg=ModernTheme.TEXT_MUTED,
-                 font=("Segoe UI", 9)).pack(side="left", padx=(0, 5))
+
+        game_row = tk.Frame(cfg_box, bg=ModernTheme.BG_CARD_ALT)
+        game_row.pack(fill="x", padx=10, pady=(0, 4))
+        tk.Label(game_row, text="Game:", bg=ModernTheme.BG_CARD_ALT, fg=ModernTheme.TEXT_MUTED,
+                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 5))
         self.var_game_selection = tk.StringVar(self.root, value=self.selected_game_name())
-        self.combo_game = ttk.Combobox(game_row, values=("Arma 3", "Arma Reforger"),
-                                       textvariable=self.var_game_selection, state="readonly", width=17)
+        self.combo_game = ttk.Combobox(
+            game_row, values=("Arma 3", "Arma Reforger"),
+            textvariable=self.var_game_selection, state="readonly", width=16,
+            style="Studio.TCombobox",
+        )
         self.combo_game.pack(side="left", padx=(0, 10))
         self.combo_game.bind("<<ComboboxSelected>>", lambda event: self.on_game_selection_changed())
-        tk.Label(game_row, text="Âm thanh: tự bật", bg=ModernTheme.BG_CARD,
-                 fg=ModernTheme.TEXT_MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 12))
+        tk.Label(game_row, text="🔊 Âm thanh: tự bật", bg=ModernTheme.BG_CARD_ALT,
+                 fg="#6EE7B7", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 12))
         self.var_test_mode = tk.BooleanVar(self.root, value=self.capture_test_mode())
         self.check_test_mode = tk.Checkbutton(
             game_row, text="TEST: quay màn hình, không cần game", variable=self.var_test_mode,
-            command=self.on_test_mode_changed, bg=ModernTheme.BG_CARD, fg=ModernTheme.ACCENT_AMBER,
-            selectcolor=ModernTheme.BG_CARD_LIGHT, activebackground=ModernTheme.BG_CARD)
+            command=self.on_test_mode_changed, bg=ModernTheme.BG_CARD_ALT, fg=ModernTheme.ACCENT_AMBER,
+            selectcolor=ModernTheme.CLOCK_BG, activebackground=ModernTheme.BG_CARD_ALT,
+            activeforeground=ModernTheme.ACCENT_AMBER, cursor="hand2",
+        )
         self.check_test_mode.pack(side="left")
-        self.lbl_host_sync = tk.Label(card_action, text="Đồng bộ: chờ tạo room", anchor="w",
-                                      bg=ModernTheme.BG_CARD, fg=ModernTheme.TEXT_MUTED, font=("Segoe UI", 9))
-        self.lbl_host_sync.pack(fill="x", padx=15, pady=(0, 6))
-        self.wrap_label_to_width(self.lbl_host_sync)
-        hud_row = tk.Frame(card_action, bg=ModernTheme.BG_CARD)
-        hud_row.pack(fill="x", padx=15, pady=(0, 6))
+
+        hud_row = tk.Frame(cfg_box, bg=ModernTheme.BG_CARD_ALT)
+        hud_row.pack(fill="x", padx=10, pady=(0, 4))
         for name, label, key in (
             ("check_hud_enabled", "HUD", "hud_enabled"),
             ("check_hud_timer", "Thời gian", "hud_show_timer"),
@@ -772,73 +1229,104 @@ class OdxAutoPilotGUI:
         ):
             variable = tk.BooleanVar(self.root, value=bool(self.config.get(key, True)))
             setattr(self, "var_" + key, variable)
-            checkbox = tk.Checkbutton(hud_row, text=label, variable=variable, command=self.save_shared_controls,
-                                      bg=ModernTheme.BG_CARD, fg=ModernTheme.TEXT_MAIN,
-                                      selectcolor=ModernTheme.BG_CARD_LIGHT, activebackground=ModernTheme.BG_CARD)
-            checkbox.pack(side="left", padx=(0, 12))
+            checkbox = tk.Checkbutton(
+                hud_row, text=label, variable=variable, command=self.save_shared_controls,
+                bg=ModernTheme.BG_CARD_ALT, fg=ModernTheme.TEXT_SOFT,
+                selectcolor=ModernTheme.CLOCK_BG, activebackground=ModernTheme.BG_CARD_ALT,
+                activeforeground=ModernTheme.TEXT_MAIN, cursor="hand2",
+            )
+            checkbox.pack(side="left", padx=(0, 10))
             setattr(self, name, checkbox)
 
-        self.frame_host_choices = tk.Frame(card_action, bg=ModernTheme.BG_CARD_LIGHT)
-        tk.Label(
-            self.frame_host_choices, text="CHỌN CÁCH QUAY TIẾP", font=("Segoe UI", 10, "bold"),
-            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.ACCENT_AMBER
-        ).pack(anchor="w", padx=8, pady=(6, 3))
-        choice_row = tk.Frame(self.frame_host_choices, bg=ModernTheme.BG_CARD_LIGHT)
-        choice_row.pack(fill="x", padx=5, pady=(0, 6))
-        for label, choice, color in (
-            ("QUAY -FIX (F11)", "FIX", ModernTheme.ACCENT_AMBER),
-            ("QUAY TASK TIẾP (F10)", "NEXT", ModernTheme.ACCENT_BLUE),
-            ("QUAY TASK GỐC (F9)", "CANCEL", ModernTheme.ACCENT_GREEN),
-        ):
-            tk.Button(
-                choice_row, text=label, font=("Segoe UI", 9, "bold"),
-                bg=color, fg=ModernTheme.TEXT_MAIN, relief="flat", padx=8, pady=7,
-                command=lambda value=choice: self.host_choose_option(value)
-            ).pack(side="left", fill="x", expand=True, padx=3)
+        self.lbl_host_sync = tk.Label(
+            cfg_box, text="Đồng bộ: chờ tạo room", anchor="w",
+            bg=ModernTheme.BG_CARD_ALT, fg=ModernTheme.TEXT_MUTED, font=("Segoe UI", 8),
+        )
+        self.lbl_host_sync.pack(fill="x", padx=10, pady=(0, 6))
+        self.wrap_label_to_width(self.lbl_host_sync)
 
+        # Post-Stop Choice Deck (preserve winfo_children()[1] as button row!)
+        self.frame_host_choices = tk.Frame(
+            card_action, bg="#181F30",
+            highlightthickness=1, highlightbackground=ModernTheme.ACCENT_AMBER,
+        )
         tk.Label(
-            card_action, text="F10: Bắt đầu / Dừng quay   |   F11/F9: Quay theo lựa chọn trên HUD",
-            font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD
-        ).pack(anchor="w", padx=15, pady=(0, 8))
+            self.frame_host_choices, text="⚡ CHỌN CÁCH QUAY TIẾP", font=("Segoe UI", 9, "bold"),
+            bg="#181F30", fg=ModernTheme.ACCENT_AMBER,
+        ).pack(anchor="w", padx=10, pady=(6, 3))
+        choice_row = tk.Frame(self.frame_host_choices, bg="#181F30")
+        choice_row.pack(fill="x", padx=6, pady=(0, 7))
+        for label, choice, color, hover in (
+            ("QUAY -FIX (F11)", "FIX", ModernTheme.ACCENT_AMBER_HOVER, ModernTheme.ACCENT_AMBER),
+            ("QUAY TASK TIẾP (F10)", "NEXT", ModernTheme.ACCENT_BLUE_HOVER, ModernTheme.ACCENT_BLUE),
+            ("QUAY TASK GỐC (F9)", "CANCEL", ModernTheme.ACCENT_GREEN_HOVER, ModernTheme.ACCENT_GREEN),
+        ):
+            btn_choice = tk.Button(
+                choice_row, text=label, font=("Segoe UI", 9, "bold"),
+                bg=color, fg="#FFFFFF", activebackground=hover, activeforeground="#FFFFFF",
+                relief="flat", cursor="hand2", padx=8, pady=7,
+                command=lambda value=choice: self.host_choose_option(value),
+            )
+            btn_choice.pack(side="left", fill="x", expand=True, padx=3)
+            self._bind_hover(btn_choice, hover)
 
     # ------------------------------------------------------------------
     # TAB: PLAYER CONTROLS
     # ------------------------------------------------------------------
     def build_player_tab(self):
-        card_p_input = tk.Frame(self.tab_player, bg=ModernTheme.BG_CARD)
-        card_p_input.pack(fill="x", pady=4)
+        # 1. Room Connection Card (Blue accent)
+        card_p_input = self._make_card(self.tab_player, accent_color=ModernTheme.ACCENT_BLUE)
+        card_p_input.pack(fill="x", pady=(2, 4))
 
         p_row1 = tk.Frame(card_p_input, bg=ModernTheme.BG_CARD)
-        p_row1.pack(fill="x", padx=12, pady=(10, 6))
+        p_row1.pack(fill="x", padx=12, pady=(9, 6))
 
-        tk.Label(p_row1, text="MÃ PHÒNG (6 KÝ TỰ):", font=("Segoe UI", 10, "bold"), fg=ModernTheme.TEXT_MAIN, bg=ModernTheme.BG_CARD).pack(side="left")
-        self.ent_p_room = tk.Entry(p_row1, font=("Consolas", 13, "bold"), width=10, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.ACCENT_GREEN, relief="flat", justify="center")
+        tk.Label(
+            p_row1, text="MÃ PHÒNG (6 KÝ TỰ)", font=("Segoe UI", 9, "bold"),
+            fg=ModernTheme.TEXT_SOFT, bg=ModernTheme.BG_CARD,
+        ).pack(side="left")
+        self.ent_p_room = tk.Entry(p_row1, font=("Consolas", 13, "bold"), width=9, justify="center")
+        self._style_entry(self.ent_p_room, bg=ModernTheme.CLOCK_BG, fg=ModernTheme.ACCENT_GREEN)
         self.ent_p_room.pack(side="left", padx=8)
         self.setup_entry_clipboard(self.ent_p_room, is_room_code=True)
 
-        btn_paste = tk.Button(p_row1, text="Dán Mã", font=("Segoe UI", 9), bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat", cursor="hand2", padx=6, command=self.player_paste_code)
-        btn_paste.pack(side="left", padx=4)
+        btn_paste = tk.Button(
+            p_row1, text="📋 Dán Mã", font=("Segoe UI", 8, "bold"),
+            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_SOFT,
+            activebackground=ModernTheme.BG_CARD_HOVER, activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=9, pady=4,
+            highlightthickness=1, highlightbackground=ModernTheme.BORDER_LIGHT,
+            command=self.player_paste_code,
+        )
+        btn_paste.pack(side="left", padx=3)
+        self._bind_hover(btn_paste, ModernTheme.BG_CARD_HOVER)
 
         self.btn_p_connect = tk.Button(
             p_row1, text="🚀 KẾT NỐI VÀO PHÒNG (TỰ ĐỘNG 100%)", font=("Segoe UI", 10, "bold"),
-            bg=ModernTheme.ACCENT_GREEN, fg="#FFFFFF", relief="flat", cursor="hand2", padx=16, pady=5,
-            command=self.player_start_connection
+            bg=ModernTheme.ACCENT_GREEN_HOVER, fg="#FFFFFF",
+            activebackground=ModernTheme.ACCENT_GREEN, activeforeground="#FFFFFF",
+            disabledforeground="#94A3B8",
+            relief="flat", cursor="hand2", padx=16, pady=6,
+            command=self.player_start_connection,
         )
         self.btn_p_connect.pack(side="right")
+        self._bind_hover(self.btn_p_connect, ModernTheme.ACCENT_GREEN)
 
         p_row2 = tk.Frame(card_p_input, bg=ModernTheme.BG_CARD)
-        p_row2.pack(fill="x", padx=12, pady=(0, 10))
+        p_row2.pack(fill="x", padx=12, pady=(0, 9))
 
         tk.Label(p_row2, text="Player ID:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left")
-        self.ent_p_id = tk.Entry(p_row2, font=("Consolas", 10), width=12, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
+        self.ent_p_id = tk.Entry(p_row2, font=("Consolas", 10), width=11)
+        self._style_entry(self.ent_p_id)
         self.ent_p_id.insert(0, self.config.get("player_id", "hao"))
         self.ent_p_id.pack(side="left", padx=6)
         self.ent_p_id.bind("<KeyRelease>", self._schedule_player_info_change)
         self.ent_p_id.bind("<FocusOut>", lambda e: self.on_player_info_change())
         self.setup_entry_clipboard(self.ent_p_id)
 
-        tk.Label(p_row2, text="Tên hiển thị:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(10, 2))
-        self.ent_p_name = tk.Entry(p_row2, font=("Consolas", 10), width=14, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
+        tk.Label(p_row2, text="Tên hiển thị:", font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD).pack(side="left", padx=(8, 2))
+        self.ent_p_name = tk.Entry(p_row2, font=("Consolas", 10), width=13)
+        self._style_entry(self.ent_p_name)
         self.ent_p_name.insert(0, self.config.get("player_name", "Hao"))
         self.ent_p_name.pack(side="left", padx=6)
         self.ent_p_name.bind("<KeyRelease>", self._schedule_player_info_change)
@@ -846,87 +1334,113 @@ class OdxAutoPilotGUI:
         self.setup_entry_clipboard(self.ent_p_name)
 
         btn_apply_p_info = tk.Button(
-            p_row2, text="⚡ Điền vào Odx", font=("Segoe UI", 8, "bold"),
-            bg="#2563EB", fg="#FFFFFF", activebackground="#1D4ED8",
-            relief="flat", cursor="hand2", padx=6, pady=1, command=self.player_apply_info_to_odx
+            p_row2, text="⚡ Điền Odx", font=("Segoe UI", 8, "bold"),
+            bg=ModernTheme.ACCENT_BLUE_HOVER, fg="#FFFFFF",
+            activebackground=ModernTheme.ACCENT_BLUE, activeforeground="#FFFFFF",
+            relief="flat", cursor="hand2", padx=9, pady=3,
+            command=self.player_apply_info_to_odx,
         )
-        btn_apply_p_info.pack(side="left", padx=8)
+        btn_apply_p_info.pack(side="left", padx=6)
+        self._bind_hover(btn_apply_p_info, ModernTheme.ACCENT_BLUE)
 
-        # Status Banner for Player
-        card_p_banner = tk.Frame(self.tab_player, bg=ModernTheme.BG_CARD)
+        # 2. Player Status & Live Clock Card (Emerald accent)
+        card_p_banner = self._make_card(self.tab_player, accent_color=ModernTheme.ACCENT_GREEN)
         card_p_banner.pack(fill="x", pady=4)
 
         b_frame = tk.Frame(card_p_banner, bg=ModernTheme.BG_CARD)
-        b_frame.pack(fill="x", padx=12, pady=12)
+        b_frame.pack(fill="x", padx=12, pady=(10, 8))
 
         self.lbl_p_status = tk.Label(
             b_frame, text="CHƯA KẾT NỐI - HÃY NHẬP MÃ PHÒNG VÀ BẤM KẾT NỐI",
-            font=("Segoe UI", 11, "bold"), fg=ModernTheme.ACCENT_AMBER, bg=ModernTheme.BG_CARD
+            font=("Segoe UI", 11, "bold"), fg=ModernTheme.ACCENT_AMBER, bg=ModernTheme.BG_CARD,
         )
         self.lbl_p_status.pack(fill="x", anchor="w")
         self.wrap_label_to_width(self.lbl_p_status)
 
         self.lbl_p_timer = tk.Label(
             b_frame, text="CHỜ HOST", font=("Consolas", 12, "bold"),
-            fg=ModernTheme.TEXT_MAIN, bg=ModernTheme.BG_CARD
+            fg=ModernTheme.ACCENT_CYAN, bg=ModernTheme.CLOCK_BG,
+            padx=12, pady=6, highlightthickness=1, highlightbackground=ModernTheme.BORDER_LIGHT,
         )
-        self.lbl_p_timer.pack(fill="x", anchor="w", pady=(4, 0))
+        self.lbl_p_timer.pack(fill="x", anchor="w", pady=(6, 4))
         self.wrap_label_to_width(self.lbl_p_timer)
+
+        self.progress_p_round = ttk.Progressbar(
+            b_frame, orient="horizontal", mode="determinate",
+            maximum=100, style="Round.Horizontal.TProgressbar",
+        )
+        self.progress_p_round.pack(fill="x", pady=(0, 6))
+
         sync_row = tk.Frame(b_frame, bg=ModernTheme.BG_CARD)
-        sync_row.pack(fill="x", pady=(4, 0))
-        tk.Label(sync_row, text="IP Host (để trống để tự tìm):", bg=ModernTheme.BG_CARD,
-                 fg=ModernTheme.TEXT_MUTED, font=("Segoe UI", 9)).pack(side="left")
-        self.ent_sync_host = tk.Entry(sync_row, width=24, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
+        sync_row.pack(fill="x", pady=(2, 0))
+        tk.Label(
+            sync_row, text="IP Host (để trống để tự tìm):", bg=ModernTheme.BG_CARD,
+            fg=ModernTheme.TEXT_MUTED, font=("Segoe UI", 9),
+        ).pack(side="left")
+        self.ent_sync_host = tk.Entry(sync_row, width=24, font=("Consolas", 9))
+        self._style_entry(self.ent_sync_host)
         self.ent_sync_host.insert(0, self.config.get("sync_host_address", ""))
-        self.ent_sync_host.pack(side="left", padx=5)
-        self.lbl_player_sync = tk.Label(b_frame, text="Đồng bộ: chờ Host", bg=ModernTheme.BG_CARD,
-                                        fg=ModernTheme.ACCENT_AMBER, font=("Segoe UI", 9))
-        self.lbl_player_sync.pack(fill="x", anchor="w", pady=(3, 0))
+        self.ent_sync_host.pack(side="left", padx=6)
+
+        self.lbl_player_sync = tk.Label(
+            b_frame, text="Đồng bộ: chờ Host", bg=ModernTheme.BG_CARD,
+            fg=ModernTheme.ACCENT_AMBER, font=("Segoe UI", 9),
+        )
+        self.lbl_player_sync.pack(fill="x", anchor="w", pady=(5, 0))
         self.wrap_label_to_width(self.lbl_player_sync)
 
         self.lbl_p_sub = tk.Label(
-            b_frame, text="* Tool sẽ tự động mở giao diện Odx Capture, kết nối vào phòng và tự động Auto-Ready 100%.",
-            font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD
+            b_frame, text="● Tự động mở Odx Capture, vào phòng và bật Sẵn sàng ngay khi Odx báo ALL OK.",
+            font=("Segoe UI", 8), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD,
         )
         self.lbl_p_sub.pack(fill="x", anchor="w", pady=(4, 0))
         self.wrap_label_to_width(self.lbl_p_sub)
 
-        # Player Roster View
-        self.p_roster_frame = tk.Frame(card_p_banner, bg=ModernTheme.BG_CARD_LIGHT)
-        self.p_roster_frame.pack(fill="x", padx=12, pady=(0, 10))
+        # Player Roster Tiles (4 Bordered Cards)
+        self.p_roster_frame = tk.Frame(card_p_banner, bg=ModernTheme.BG_CARD)
+        self.p_roster_frame.pack(fill="x", padx=10, pady=(0, 10))
 
         self.p_slot_labels = []
         for i in range(4):
             lbl = tk.Label(
                 self.p_roster_frame, text=f"Slot {i+1}: Chờ...",
-                font=("Segoe UI", 9), fg=ModernTheme.TEXT_MUTED, bg=ModernTheme.BG_CARD_LIGHT, padx=8, pady=4
+                font=("Segoe UI", 9, "bold"), fg=ModernTheme.TEXT_MUTED,
+                bg=ModernTheme.BG_CARD_ALT, padx=8, pady=5,
+                highlightthickness=1, highlightbackground=ModernTheme.BORDER,
             )
-            lbl.pack(side="left", expand=True, fill="x", padx=2, pady=2)
+            lbl.pack(side="left", expand=True, fill="x", padx=3)
             self.p_slot_labels.append(lbl)
 
     # ------------------------------------------------------------------
     # TAB: AUDIT & CHECK PASS
     # ------------------------------------------------------------------
     def build_audit_tab(self):
-        card_audit = tk.Frame(self.tab_audit, bg=ModernTheme.BG_CARD)
+        card_audit = self._make_card(self.tab_audit, accent_color=ModernTheme.ACCENT_BLUE)
         card_audit.pack(fill="x", pady=4)
 
         a_top = tk.Frame(card_audit, bg=ModernTheme.BG_CARD)
         a_top.pack(fill="x", padx=12, pady=10)
 
         tk.Label(a_top, text="Chọn Thư mục Capture:", font=("Segoe UI", 10, "bold"), fg=ModernTheme.TEXT_MAIN, bg=ModernTheme.BG_CARD).pack(side="left")
-        self.ent_audit_path = tk.Entry(a_top, font=("Consolas", 10), width=40, bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat")
+        self.ent_audit_path = tk.Entry(a_top, font=("Consolas", 10), width=40)
+        self._style_entry(self.ent_audit_path)
         self.ent_audit_path.pack(side="left", padx=8)
 
-        btn_browse = tk.Button(a_top, text="📁 Chọn...", font=("Segoe UI", 9), bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN, relief="flat", cursor="hand2", padx=8, command=self.browse_audit_folder)
+        btn_browse = tk.Button(
+            a_top, text="📁 Chọn...", font=("Segoe UI", 9),
+            bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MAIN,
+            relief="flat", cursor="hand2", padx=8, command=self.browse_audit_folder,
+        )
         btn_browse.pack(side="left", padx=4)
+        self._bind_hover(btn_browse, ModernTheme.BG_CARD_HOVER)
 
         btn_run_val = tk.Button(
             a_top, text="🔍 KIỂM ĐỊNH (CHỈ ĐỌC)", font=("Segoe UI", 10, "bold"),
             bg=ModernTheme.ACCENT_BLUE, fg="#FFFFFF", relief="flat", cursor="hand2", padx=14, pady=4,
-            command=self.run_manual_audit
+            command=self.run_manual_audit,
         )
         btn_run_val.pack(side="right")
+        self._bind_hover(btn_run_val, ModernTheme.ACCENT_BLUE_HOVER)
 
     # ==================================================================
     # NAVIGATION & MODE SWITCHING
@@ -957,17 +1471,17 @@ class OdxAutoPilotGUI:
         self.tab_audit.pack_forget()
 
         # Reset nav buttons style
-        self.btn_nav_host.config(bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MUTED)
-        self.btn_nav_player.config(bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MUTED)
-        self.btn_nav_audit.config(bg=ModernTheme.BG_CARD_LIGHT, fg=ModernTheme.TEXT_MUTED)
+        self.btn_nav_host.config(bg=ModernTheme.BG_HEADER, fg=ModernTheme.TEXT_MUTED)
+        self.btn_nav_player.config(bg=ModernTheme.BG_HEADER, fg=ModernTheme.TEXT_MUTED)
+        self.btn_nav_audit.config(bg=ModernTheme.BG_HEADER, fg=ModernTheme.TEXT_MUTED)
 
         if mode == "HOST":
             self.tab_host.pack(fill="both", expand=True)
-            self.btn_nav_host.config(bg=ModernTheme.ACCENT_GREEN, fg="#FFFFFF")
+            self.btn_nav_host.config(bg=ModernTheme.ACCENT_GREEN_HOVER, fg="#FFFFFF")
             self.log("Đã chuyển sang chế độ MÁY CHỦ (HOST).", "MODE")
         elif mode == "PLAYER":
             self.tab_player.pack(fill="both", expand=True)
-            self.btn_nav_player.config(bg=ModernTheme.ACCENT_GREEN, fg="#FFFFFF")
+            self.btn_nav_player.config(bg=ModernTheme.ACCENT_BLUE_HOVER, fg="#FFFFFF")
             self.log("Đã chuyển sang chế độ MÁY CON (PLAYER).", "MODE")
         elif mode == "AUDIT":
             self.tab_audit.pack(fill="both", expand=True)
@@ -997,7 +1511,7 @@ class OdxAutoPilotGUI:
         inserted = False
         while not self.log_queue.empty():
             line = self.log_queue.get_nowait()
-            self.txt_log.insert("end", line + "\n")
+            self._insert_colored_log(line)
             inserted = True
         if inserted:
             try:
@@ -1708,18 +2222,33 @@ class OdxAutoPilotGUI:
         def _check_loop():
             try:
                 version = be.get_odx_version_display()
-                self.post_ui(self.badge_odx.config, text=f"Odx: [{version}]", bg="#065F46", fg="#A7F3D0")
+                self.post_ui(self.badge_odx.config, text=f"Odx: [{version}]", bg=ModernTheme.ACCENT_GREEN_DIM, fg="#6EE7B7")
                 self.log(f"Odx Engine ({version}): {be.ODX_ROOT}", "SYSTEM")
                 admin = be.is_admin()
-                self.post_ui(self.badge_admin.config, text="Admin: [OK]" if admin else "Admin: [CẦN]", bg="#065F46" if admin else "#991B1B")
+                self.post_ui(
+                    self.badge_admin.config,
+                    text="Admin: [OK]" if admin else "Admin: [CẦN]",
+                    bg=ModernTheme.ACCENT_GREEN_DIM if admin else ModernTheme.ACCENT_RED_DIM,
+                    fg="#6EE7B7" if admin else "#FCA5A5",
+                )
                 ok, message = be.sync_system_clock()
-                self.post_ui(self.badge_ntp.config, text="NTP: [OK]" if ok else "NTP: [CHƯA XÁC NHẬN]")
+                self.post_ui(
+                    self.badge_ntp.config,
+                    text="NTP: [OK]" if ok else "NTP: [CHƯA XÁC NHẬN]",
+                    bg=ModernTheme.ACCENT_GREEN_DIM if ok else ModernTheme.ACCENT_AMBER_DIM,
+                    fg="#6EE7B7" if ok else "#FCD34D",
+                )
                 self.log(message, "NTP")
             except Exception as exc:
                 self.log(f"Kiểm tra hệ thống: {exc}", "WARN")
             while self.is_running:
                 game = self.selected_game_running()
-                self.post_ui(self.badge_game.config, text="Game: [ĐANG CHẠY]" if game else "Game: [CHƯA MỞ]")
+                self.post_ui(
+                    self.badge_game.config,
+                    text="Game: [ĐANG CHẠY]" if game else "Game: [CHƯA MỞ]",
+                    bg=ModernTheme.ACCENT_GREEN_DIM if game else ModernTheme.BG_CARD_LIGHT,
+                    fg="#6EE7B7" if game else ModernTheme.TEXT_MUTED,
+                )
                 if self.odx_opened and self.current_mode == "HOST":
                     host_proc = getattr(self, "_host_process", None)
                     exit_code = host_proc.poll() if host_proc is not None else None
@@ -2327,6 +2856,46 @@ class OdxAutoPilotGUI:
         self.ensure_host_hotkey_priority(force=True)
         self.start_host_room_tracking(code)
 
+    def _format_member_slot_style(self, member, host_id, index, *, uppercase_ready=True):
+        state = str(member.get("state") or "").strip().casefold()
+        data = getattr(getattr(self, "tracker", None), "latest_data", None)
+        session_active = isinstance(data, dict) and bool(data.get("current_session"))
+        local_recording = self.is_recording if self.current_mode == "HOST" else self.is_player_recording
+        if state == "recording" or (not state and session_active and local_recording):
+            return "● ĐANG QUAY", "#F87171", "#2A1218", "#991B1B"
+        if state == "starting":
+            return "⏳ Chuẩn bị", "#38BDF8", "#0C1F33", "#1D4ED8"
+        if state in {"saving", "stopping", "processing"}:
+            return "⏳ Đang lưu", "#C084FC", "#1E1533", "#6D28D9"
+        if self.current_member_ready(member, host_id, index):
+            return ("✓ SẴN SÀNG" if uppercase_ready else "✓ Sẵn sàng"), ModernTheme.ACCENT_GREEN, "#0C2420", "#14532D"
+        return ("● Đang chờ" if uppercase_ready else "● Chờ"), ModernTheme.ACCENT_AMBER, "#231B0E", "#78350F"
+
+    def _refresh_roster_slots(self):
+        data = getattr(getattr(self, "tracker", None), "latest_data", None)
+        if not isinstance(data, dict) or not isinstance(data.get("members"), list):
+            return
+        host_id = data.get("host")
+        members = data["members"]
+        is_host_mode = self.current_mode == "HOST"
+        labels = getattr(self, "slot_labels" if is_host_mode else "p_slot_labels", ())
+        empty_text = "Trống..." if is_host_mode else "Chờ..."
+        for idx, lbl in enumerate(labels):
+            if idx < len(members):
+                m = members[idx]
+                pname = str(m.get("name") or m.get("player_id"))
+                is_h = (str(m.get("player_id")) == str(host_id) or (idx == 0 and not host_id))
+                tag = "[H] " if is_h else ""
+                st, col, bg_slot, bd_slot = self._format_member_slot_style(
+                    m, host_id, idx, uppercase_ready=is_host_mode
+                )
+                lbl.config(text=f"{tag}{pname} · {st}", fg=col, bg=bg_slot, highlightbackground=bd_slot)
+            else:
+                lbl.config(
+                    text=f"Slot {idx + 1}: {empty_text}", fg=ModernTheme.TEXT_MUTED,
+                    bg=ModernTheme.BG_CARD_ALT, highlightbackground=ModernTheme.BORDER,
+                )
+
     def start_host_room_tracking(self, room_code):
         if self.tracker:
             self.tracker.stop()
@@ -2337,19 +2906,24 @@ class OdxAutoPilotGUI:
                     ready_cnt = sum(self.current_member_ready(m, host_id, idx) for idx, m in enumerate(members))
                     expected = self.room_expected_players(members)
 
-                    # Update UI labels
+                    # Update UI slot cards with exact live states (recording / saving / ready / waiting)
                     for idx in range(len(self.slot_labels)):
                         if idx < len(members):
                             m = members[idx]
                             pname = str(m.get("name") or m.get("player_id"))
                             is_h = (str(m.get("player_id")) == str(host_id) or (idx == 0 and not host_id))
                             tag = "[H] " if is_h else ""
-                            ready = self.current_member_ready(m, host_id, idx)
-                            st = "✓ SẴN SÀNG" if ready else ".. Đang chờ"
-                            col = ModernTheme.ACCENT_GREEN if ready else ModernTheme.ACCENT_AMBER
-                            self.slot_labels[idx].config(text=f"{tag}{pname}: {st}", fg=col)
+                            st, col, bg_slot, bd_slot = self._format_member_slot_style(
+                                m, host_id, idx, uppercase_ready=True
+                            )
+                            self.slot_labels[idx].config(
+                                text=f"{tag}{pname} · {st}", fg=col, bg=bg_slot, highlightbackground=bd_slot
+                            )
                         else:
-                            self.slot_labels[idx].config(text=f"Slot {idx+1}: Trống...", fg=ModernTheme.TEXT_MUTED)
+                            self.slot_labels[idx].config(
+                                text=f"Slot {idx+1}: Trống...", fg=ModernTheme.TEXT_MUTED,
+                                bg=ModernTheme.BG_CARD_ALT, highlightbackground=ModernTheme.BORDER,
+                            )
 
                     if self.operation_busy() or self.is_in_cooldown or self.abort_state:
                         return
@@ -2397,6 +2971,7 @@ class OdxAutoPilotGUI:
             return
         if self.batch_complete():
             self.lbl_host_status.config(text=self.completion_text(), fg=ModernTheme.ACCENT_GREEN)
+            self._refresh_batch_progress_ui()
             self.log(self.completion_text(), "PROGRESS")
             return
         if not self.hotkeys_ready:
@@ -2703,6 +3278,8 @@ class OdxAutoPilotGUI:
         if self.tracker:
             self.tracker.pause_hud()
         self.lbl_host_status.config(text=f"● ĐANG QUAY [{task_id}] - F10: DỪNG KHẨN CẤP", fg=ModernTheme.ACCENT_GREEN)
+        self._set_round_progress(0.0)
+        self._refresh_roster_slots()
         self.log(f"Odx đã xác nhận bắt đầu task [{task_id}].", "RECORD")
         self.prepare_host_stop_if_needed(0)
 
@@ -2921,6 +3498,8 @@ class OdxAutoPilotGUI:
         self.follower.last_armed = None
         self.overlay.clear()
         self.lbl_timer.config(text=format_recording_clock(final_elapsed, self.target_duration))
+        self._set_round_progress(0.0)
+        self._refresh_roster_slots()
         self.btn_host_emergency.config(state="disabled")
         if self.tracker:
             self.tracker.resume_hud()
@@ -3146,6 +3725,7 @@ class OdxAutoPilotGUI:
                 return
             self.announced_all_ok.add(task_id)
             self.log(f"Odx báo ALL OK ({self.round_participant_count()} máy): [{task_id}].", "SUCCESS")
+            self._refresh_batch_progress_ui()
             if next_task:
                 self.select_task_id(next_task)
             self.schedule_auto_ntp_sync(task_id)
@@ -3554,13 +4134,24 @@ class OdxAutoPilotGUI:
             return
         for index, label in enumerate(self.p_slot_labels):
             if index >= len(members):
-                label.config(text=f"Slot {index + 1}: Chờ...", fg=ModernTheme.TEXT_MUTED)
+                label.config(
+                    text=f"Slot {index + 1}: Chờ...", fg=ModernTheme.TEXT_MUTED,
+                    bg=ModernTheme.BG_CARD_ALT, highlightbackground=ModernTheme.BORDER,
+                )
                 continue
             member = members[index]
-            ready = self.current_member_ready(member, host_id, index)
             name = member.get("name") or member.get("player_id")
-            state = "Sẵn sàng" if ready else "Chờ"
-            label.config(text=f"{name}: {state}", fg=ModernTheme.ACCENT_GREEN if ready else ModernTheme.ACCENT_AMBER)
+            is_h = (str(member.get("player_id")) == str(host_id) or (index == 0 and not host_id))
+            tag = "[H] " if is_h else ""
+            state_txt, col, bg_slot, bd_slot = self._format_member_slot_style(
+                member, host_id, index, uppercase_ready=False
+            )
+            label.config(
+                text=f"{tag}{name} · {state_txt}",
+                fg=col,
+                bg=bg_slot,
+                highlightbackground=bd_slot,
+            )
         ready_after = getattr(self, "_player_ready_after_round", None)
         if (self.player_connection_active and ready_after
                 and ready_after[:2] == (generation, self._player_round_token)
@@ -3751,10 +4342,13 @@ class OdxAutoPilotGUI:
             return
         if not recording or started_at is None:
             label.config(text="CHỜ ODX GHI THẬT")
+            self._set_round_progress(0.0, is_player=True)
             return
         elapsed = max(0, time.monotonic() - started_at) if elapsed_snapshot is None else elapsed_snapshot
         target = self.round_target_duration(task)
         label.config(text=f"{task}: {format_recording_clock(elapsed, target)}")
+        pct = (elapsed / max(1.0, float(target))) * 100.0
+        self._set_round_progress(pct, is_player=True, warn=(target - elapsed) <= 10)
 
     def player_countdown_state(self, generation, task):
         if generation == self._player_connection_generation and not self.is_player_recording:
@@ -3785,6 +4379,7 @@ class OdxAutoPilotGUI:
             self._round_test_mode = self.capture_test_mode()
         if self.tracker:
             self.tracker.pause_hud() if recording else self.tracker.resume_hud()
+        self._refresh_roster_slots()
         self.lbl_p_status.config(text=f"{'ODX ĐÃ XÁC NHẬN QUAY' if recording else 'ĐÃ DỪNG - CHỜ ODX BÁO ALL OK'} [{task}]", fg=ModernTheme.ACCENT_GREEN)
         if not recording:
             self.overlay.clear()
@@ -4335,6 +4930,8 @@ class OdxAutoPilotGUI:
         if self.is_recording and self.rec_start_time > 0:
             elapsed = self.capture_elapsed()
             self.lbl_timer.config(text=format_recording_clock(elapsed, self.target_duration))
+            pct = (elapsed / max(1.0, float(self.target_duration))) * 100.0
+            self._set_round_progress(pct, warn=(self.target_duration - elapsed) <= 10)
             active = self.follower.current_recording == self.active_task_id
             if not active:
                 self.overlay.show_roster_hud(f"[{self.active_task_id}] DANG CHO ODX KET THUC...", fg_color="#F59E0B")
@@ -4407,7 +5004,11 @@ class OdxAutoPilotGUI:
                     if not getattr(self, "is_running", False):
                         return
                     if hasattr(self, "badge_ntp"):
-                        self.badge_ntp.config(text="NTP: [OK]" if ok else "NTP: [CHƯA XÁC NHẬN]")
+                        self.badge_ntp.config(
+                            text="NTP: [OK]" if ok else "NTP: [CHƯA XÁC NHẬN]",
+                            bg=ModernTheme.ACCENT_GREEN_DIM if ok else ModernTheme.ACCENT_AMBER_DIM,
+                            fg="#6EE7B7" if ok else "#FCD34D",
+                        )
                     suffix = f" sau task [{task_id}]" if task_id else ""
                     self.log(f"Tự động đồng bộ NTP{suffix}: {msg}", "NTP")
                 self.post_ui(_done)
@@ -4427,7 +5028,11 @@ class OdxAutoPilotGUI:
             def _done():
                 self.log(msg, "NTP")
                 if hasattr(self, "badge_ntp"):
-                    self.badge_ntp.config(text="NTP: [OK]" if ok else "NTP: [CHƯA XÁC NHẬN]")
+                    self.badge_ntp.config(
+                        text="NTP: [OK]" if ok else "NTP: [CHƯA XÁC NHẬN]",
+                        bg=ModernTheme.ACCENT_GREEN_DIM if ok else ModernTheme.ACCENT_AMBER_DIM,
+                        fg="#6EE7B7" if ok else "#FCD34D",
+                    )
                 if ok:
                     messagebox.showinfo("NTP", "Đã đồng bộ thời gian Windows với máy chủ NTP thành công!")
                 else:

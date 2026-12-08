@@ -156,8 +156,11 @@ class PlayerAllOkTests(unittest.TestCase):
         members = self.gui.tracker.latest_data["members"]
         self.gui.update_player_roster(0, "host", members)
         self.gui.overlay.show_room_error.assert_not_called()
-        self.assertIn("Chờ", self.gui.p_slot_labels[1].options["text"])
+        self.assertIn("Đang lưu", self.gui.p_slot_labels[1].options["text"])
         self.assertNotIn("lỗi", self.gui.p_slot_labels[1].options["text"])
+        member["state"] = "recording"
+        self.gui.update_player_roster(0, "host", members)
+        self.assertIn("ĐANG QUAY", self.gui.p_slot_labels[1].options["text"])
         member["state"] = "idle"
         self.gui.update_player_roster(0, "host", members)
         self.assertIn("Sẵn sàng", self.gui.p_slot_labels[1].options["text"])

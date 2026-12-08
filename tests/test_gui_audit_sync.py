@@ -247,6 +247,32 @@ class GuiAuditSyncTests(unittest.TestCase):
         self.messages.showinfo.assert_not_called()
         self.messages.showwarning.assert_not_called()
 
+    def test_host_and_player_slots_display_live_recording_and_saving_states(self):
+        self.gui.slot_labels = [fixture.Widget() for _ in range(4)]
+        self.gui.p_slot_labels = [fixture.Widget() for _ in range(4)]
+        members = [
+            {"player_id": "host", "name": "Hao", "ready": True, "state": "recording"},
+            {"player_id": "p1", "name": "Puer", "ready": True, "state": "saving"},
+            {"player_id": "p2", "name": "Minh", "ready": True, "state": "starting"},
+            {"player_id": "p3", "name": "Khang", "ready": False, "state": "idle"},
+        ]
+        self.gui.tracker.latest_data = {"host": "host", "members": members, "current_session": {"task": "AMRF-518-S01"}}
+        self.gui.current_mode = "HOST"
+        self.gui._refresh_roster_slots()
+        self.assertIn("[H] Hao", self.gui.slot_labels[0].options["text"])
+        self.assertIn("ĐANG QUAY", self.gui.slot_labels[0].options["text"])
+        self.assertIn("Đang lưu", self.gui.slot_labels[1].options["text"])
+        self.assertIn("Chuẩn bị", self.gui.slot_labels[2].options["text"])
+        self.assertIn("Đang chờ", self.gui.slot_labels[3].options["text"])
+
+        self.gui.current_mode = "PLAYER"
+        self.gui.update_player_roster(0, "host", members)
+        self.assertIn("[H] Hao", self.gui.p_slot_labels[0].options["text"])
+        self.assertIn("ĐANG QUAY", self.gui.p_slot_labels[0].options["text"])
+        self.assertIn("Đang lưu", self.gui.p_slot_labels[1].options["text"])
+        self.assertIn("Chuẩn bị", self.gui.p_slot_labels[2].options["text"])
+        self.assertIn("Chờ", self.gui.p_slot_labels[3].options["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

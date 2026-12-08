@@ -3502,7 +3502,8 @@ class RoomTracker:
                     members = data.get("members", [])
                     expected = effective_room_size(members, self.expected_players)
                     
-                    sig = f"{host_id}:" + ",".join(f"{m.get('player_id')}:{m.get('ready')}:{m.get('state')}" for m in members)
+                    session_sig = "1" if data.get("current_session") else "0"
+                    sig = f"{host_id}:{session_sig}:" + ",".join(f"{m.get('player_id')}:{m.get('ready')}:{m.get('state')}" for m in members)
                     sig_changed = (sig != self.last_sig)
                     if sig_changed:
                         self.last_sig = sig
